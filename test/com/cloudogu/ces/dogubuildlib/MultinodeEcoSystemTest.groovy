@@ -25,6 +25,50 @@ class MultiNodeEcoSystemTest {
         void error(String msg);
     }
 
+    interface CredentialsScriptStub extends ScriptStub {
+        Object string(Map args);
+        void withCredentials(List credentials, Closure body);
+        Map getEnv();
+    }
+
+    private static CredentialsScriptStub credentialsScript() {
+        CredentialsScriptStub script = Mockito.mock(CredentialsScriptStub)
+        Mockito.when(script.getEnv()).thenReturn([token: "secret"])
+        doAnswer({ invocation -> invocation.getArgument(1).call() })
+                .when(script).withCredentials(Mockito.anyList(), Mockito.any(Closure))
+        return script
+    }
+
+    @Test
+    void destroyShouldNotDeleteWithoutCreatedWorkspace() {
+        CredentialsScriptStub script = credentialsScript()
+        MultiNodeEcoSystem eco = new MultiNodeEcoSystem(script, "gcloudCreds", "coderCreds")
+        Mockito.clearInvocations(script)
+
+        eco.destroy()
+
+        verify(script, Mockito.never()).sh(anyString())
+    }
+
+    @Test
+    void destroyShouldDeleteWorkspaceAndSkipOnlyIfNotFound() {
+        CredentialsScriptStub script = credentialsScript()
+        MultiNodeEcoSystem eco = new MultiNodeEcoSystem(script, "gcloudCreds", "coderCreds")
+        eco.mnWorkspaceCreated = true
+        Mockito.clearInvocations(script)
+
+        eco.destroy()
+
+        ArgumentCaptor<String> cmd = ArgumentCaptor.forClass(String)
+        verify(script).sh(cmd.capture())
+        String sh = cmd.getValue()
+        assertTrue(sh.contains("CODER_WS=\"${eco.coder_workspace}\""))
+        assertTrue(sh.contains('coder show --token "$CODER_TOKEN" "$CODER_WS"'))
+        assertTrue(sh.contains('grep -qi "not found"'))
+        assertTrue(sh.contains('coder delete --yes --token "$CODER_TOKEN" "$CODER_WS"'))
+        assertTrue(sh.indexOf("coder show --token") < sh.indexOf("coder delete --yes"))
+    }
+
     @Test
     void provisionShouldThrowErrorAndMentionSetup() {
         // Arrange

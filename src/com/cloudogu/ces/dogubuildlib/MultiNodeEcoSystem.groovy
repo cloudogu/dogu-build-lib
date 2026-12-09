@@ -72,6 +72,9 @@ class MultiNodeEcoSystem extends EcoSystem {
 
         if (config.clustername == null || config.clustername.isEmpty()) {
             script.sh "coder version"
+            // Set before coder create: a create that fails (e.g. on a GCP quota) still leaves a workspace
+            // with a cluster behind, which destroy() has to delete.
+            mnWorkspaceCreated = true
             script.withCredentials([script.string(credentialsId: "${this.coderCredentials}", variable: 'token')]) {
                 script.sh """
                    yes '' | coder create  \
@@ -107,7 +110,6 @@ class MultiNodeEcoSystem extends EcoSystem {
             if (counter >= 360) {
                 script.error("Failed to set up mn workspace. ecosystem-core failed")
             }
-            mnWorkspaceCreated = true
         } else {
             coder_workspace = config.clustername
         }
@@ -486,6 +488,14 @@ Initial oidc admin usernames: []
                     CODER_TOKEN="$script.env.token"
                     CODER_WS="$coder_workspace"
                     LOG_FILE="coder-delete.log"
+
+                    # coder create can fail before the workspace exists. Only skip on "not found",
+                    # any other error falls through to coder delete and fails there.
+                    if ! SHOW_OUTPUT=\$(coder show --token "\$CODER_TOKEN" "\$CODER_WS" 2>&1) \\
+                        && echo "\$SHOW_OUTPUT" | grep -qi "not found"; then
+                        echo "coder workspace \$CODER_WS does not exist, nothing to delete"
+                        exit 0
+                    fi
 
                     coder delete --yes --token "\$CODER_TOKEN" "\$CODER_WS" > "\$LOG_FILE" 2>&1 &
                     deletePid=\$!
