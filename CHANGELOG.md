@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v5.0.1] - 2026-12-09
+### Fixed
+- `MultiNodeEcoSystem.destroy()` deletes the coder workspace also when `setup()` failed, e.g. on a GCP quota. Before, the workspace and its GKE cluster were left running
+
+### Changed
+- Build: CI uses ces-build-lib 6.1.1 on the cpu2mem4 workers, pom.xml no longer depends on ces-build-lib, Maven plugin and test dependency updates (no effect on library users)
+
+### Security
+- Update groovy-all to 2.4.21 and snakeyaml to 2.0 (build and test dependencies only, no effect on library users)
+
 ## [v5.0.0] - 2026-11-13
 ### Removed
 - **BREAKING**: `Vagrant.installPlugin()`. Each vagrant call runs in a new container, so a plugin installed at runtime is gone before the next call. Add plugins to the vagrant-docker image instead

@@ -212,7 +212,7 @@ This example shows the usage of Ecosystem, Webhook, lintDockerfile and shellchec
 
 ```groovy
 #!groovy
-@Library(['github.com/cloudogu/ces-build-lib@6.1.1', 'github.com/cloudogu/dogu-build-lib@v4.3.0'])
+@Library(['github.com/cloudogu/ces-build-lib@6.1.1', 'github.com/cloudogu/dogu-build-lib@v5.0.1'])
 import com.cloudogu.ces.cesbuildlib.*
 import com.cloudogu.ces.dogubuildlib.*
 
@@ -299,4 +299,4 @@ See [LICENSE](LICENSE) for details.
 
 
 ---
-MADE WITH :heart:&nbsp;FOR DEV ADDICTS. [Legal notice / Imprint](https://cloudogu.com/en/imprint/?mtm_campaign=ecosystem&mtm_kwd=imprint&mtm_source=github&mtm_medium=link)
+MADE WITH :heart:&nbsp;FOR DEV ADDICTS. [Legal notice / Imprint](https://cloudogu.com/rechtliches/impressum)
