@@ -1,6 +1,7 @@
 package com.cloudogu.ces.dogubuildlib
 
 import groovy.json.JsonSlurper
+import org.yaml.snakeyaml.Yaml
 
 class ScriptMock {
     def env = [WORKSPACE: "", HOME: ""]
@@ -40,7 +41,15 @@ class ScriptMock {
     Map<String, Object> jsonFiles = new HashMap<>()
 
     String actualDir
+    List<String> actualDirs = []
+    String currentDir
     def actualGitArgs
+
+    Map<String, Object> yamlFiles = new HashMap<>()
+    List<Map> actualCheckoutArgs = []
+    Map<String, Throwable> checkoutUrlToThrow = [:]
+    List<Map> actualCatchErrorArgs = []
+    List<Throwable> caughtErrors = []
 
     ScriptMock() {
     }
@@ -174,13 +183,57 @@ class ScriptMock {
     }
 
     boolean fileExists(String file) {
-        return existingFiles.contains(file)
+        return existingFiles.contains(file) || (currentDir != null && existingFiles.contains("${currentDir}/${file}".toString()))
+    }
+
+    /** Matches existingFiles relative to the current dir() against a glob with "*" wildcards. */
+    Object[] findFiles(Map args) {
+        String prefix = currentDir != null ? "${currentDir}/" : ""
+        String regex = java.util.regex.Pattern.quote(prefix + args.glob).replace("*", "\\E[^/]*\\Q")
+        return existingFiles.findAll { it ==~ regex }.collect { [path: it] } as Object[]
+    }
+
+    Object readYaml(Map args) {
+        if (args.text != null) {
+            return new Yaml().load(args.text as String)
+        }
+        return yamlFiles.get(args.file)
+    }
+
+    void writeYaml(Map args) {
+        if (yamlFiles.containsKey(args.file) && !args.overwrite) {
+            throw new RuntimeException("${args.file} already exists")
+        }
+        yamlFiles.put(args.file as String, args.data)
+    }
+
+    void checkout(Map args) {
+        actualCheckoutArgs.add(args)
+        String url = args.userRemoteConfigs[0].url
+        if (checkoutUrlToThrow.containsKey(url)) {
+            throw checkoutUrlToThrow.get(url)
+        }
+    }
+
+    /** Like Jenkins: swallows errors of the body, rethrows interruptions if catchInterruptions is false. */
+    void catchError(Map args, Closure closure) {
+        actualCatchErrorArgs.add(args)
+        try {
+            closure.call()
+        } catch (InterruptedException e) {
+            if (args.catchInterruptions == false) {
+                throw e
+            }
+            caughtErrors.add(e)
+        } catch (Exception e) {
+            caughtErrors.add(e)
+        }
     }
 
     String readFile(Map<String, String> args) {
         String path = args.get("file")
         if (path != null) {
-            return files.get(path)
+            return files.get(path) ?: (currentDir != null ? files.get("${currentDir}/${path}".toString()) : null)
         }
 
         throw new InputMismatchException()
@@ -225,7 +278,13 @@ class ScriptMock {
 
     void dir(String dir, Closure closure) {
         actualDir = dir
-        closure.call()
+        actualDirs.add(dir)
+        currentDir = dir
+        try {
+            closure.call()
+        } finally {
+            currentDir = null
+        }
     }
 
     def getActualWithEnv() {

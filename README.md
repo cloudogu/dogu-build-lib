@@ -140,6 +140,53 @@ Some parameters can be passed to the System.
 - runCypressIntegrationTests(config = [:]) | runs cypress integration tests against the cluster
 - destroy() | deletes the Coder workspace, if one was created
 
+### Multinode-Ecosystem from a blueprint
+
+`MNBlueprintEcoSystem` extends `MultiNodeEcoSystem`. It creates the ecosystem from a fixed blueprint with pinned versions,
+and runs the integration tests of all installed dogus.
+
+```groovy
+MNBlueprintEcoSystem ecoSystem = new MNBlueprintEcoSystem(this, "gcloud-credentials", "coder-credentials")
+ecoSystem.setup([
+    blueprintFile                 : "integrationTests/blueprint.yaml",
+    versionEcosystemCore          : "2.1.0",
+    versionK8SComponentOperatorCrd: "1.10.0",
+    versionK8SBlueprintOperatorCrd: "3.3.0",
+    configMaps                    : ["my-config": [key: "value"]],
+])
+ecoSystem.runBlueprintIntegrationTests([excludeDogus: ["official/redmine"]])
+```
+
+#### Setup-Configuration
+
+Everything `MultiNodeEcoSystem.setup()` accepts, plus the options below. All dogus come from the blueprint:
+"Necessary dogus" and "Additional dogus" are passed empty to the Coder template, and `additionalDogus` is ignored.
+
+- blueprintFile or blueprint       # path to a blueprint/v3 YAML file in the workspace, or the YAML itself (required)
+- versionEcosystemCore             # (required)
+- versionK8SComponentOperatorCrd   # (required)
+- versionK8SBlueprintOperatorCrd   # (required)
+- configMaps                       # [name: [key: value]], applied after setup (optional)
+- configMapFiles                   # list of manifest files, applied after setup (optional)
+
+If `clustername` is set, setup fails when that workspace does not exist in Coder.
+
+Limits of the Coder template:
+- The template always installs official/cas, official/ldap and official/postfix in version "latest", whatever the blueprint says about them.
+- ConfigMaps can only be applied after ecosystem-core and the blueprint are installed.
+
+#### runBlueprintIntegrationTests(config = [:])
+
+For every Dogu CR in the cluster, checks out the dogu's repo into `it-<dogu>` at tag `v<installed version>` and runs its
+Cypress tests. Dogus without `integrationTests/cypress.config.*` are skipped (repos with the old `cypress.json` too).
+The Cypress image is taken from the cypress version in `integrationTests/package.json`. All dogus are tested;
+the build fails at the end if at least one failed, and a summary lists passed, skipped and failed dogus.
+
+- doguRepos         # per dogu overrides: ["premium/foo": [repo: "...", credentialsId: "...", ref: "...", cypressImage: "...", skip: true]]
+- gitCredentialsId  # credentials for all repos without their own credentialsId
+- excludeDogus      # dogus not to test, e.g. the dogu built in this pipeline
+- cypressConfig     # config for every cypress run, e.g. [timeoutInMinutes: 30]
+
 ### Cypress
 
 #### Get Started
