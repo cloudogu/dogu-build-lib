@@ -8,7 +8,8 @@ import groovy.json.JsonSlurperClassic
  *
  * Differences to MultiNodeEcoSystem:
  * - setup() requires a blueprint and the versions of ecosystem-core, the component-operator CRD and the
- *   blueprint-operator CRD, and passes the blueprint to the Coder template.
+ *   blueprint-operator CRD, and passes the blueprint to the Coder template. "Necessary dogus" and
+ *   "Additional dogus" are left empty, so all dogus come from the blueprint.
  * - setup() fails fast if a reused workspace (clustername) does not exist.
  * - setup() applies ConfigMaps after the ecosystem is installed.
  * - runBlueprintIntegrationTests() runs the Cypress integration tests of every installed dogu that has some.
@@ -64,7 +65,8 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     }
 
     /**
-     * Writes the parameter file like MultiNodeEcoSystem, then sets the blueprint in it.
+     * Writes the parameter file like MultiNodeEcoSystem, then sets the blueprint in it and empties the dogu lists,
+     * so all dogus come from the blueprint.
      */
     @Override
     void createMNParameter(config = [:]) {
@@ -72,8 +74,10 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
 
         def data = script.readYaml(file: MN_PARAMETER_FILE)
         data['Blueprint'] = blueprintYaml
+        data['Necessary dogus'] = []
+        data['Additional dogus'] = []
         script.writeYaml(file: MN_PARAMETER_FILE, data: data, overwrite: true)
-        script.echo "Blueprint set in ${MN_PARAMETER_FILE}"
+        script.echo "Blueprint set in ${MN_PARAMETER_FILE}, dogus are taken from the blueprint only"
     }
 
     /**

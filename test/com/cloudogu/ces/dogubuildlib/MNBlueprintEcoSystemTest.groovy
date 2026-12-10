@@ -77,17 +77,19 @@ spec:
     }
 
     @Test
-    void createMNParameterShouldSetBlueprintAndPinnedVersions() {
+    void createMNParameterShouldSetBlueprintPinnedVersionsAndNoOtherDogus() {
         ScriptMock scriptMock = new ScriptMock()
         MNBlueprintEcoSystem eco = new MNBlueprintEcoSystem(scriptMock, "gcloudCreds", "coderCreds")
         eco.coderRichParameters = [[name: "Disabled components", default_value: '["k8s/k8s-ces-control"]']]
         eco.blueprintYaml = BLUEPRINT
 
         eco.createMNParameter([machineType: "n2-standard-4", nodeCount: "1", namespace: "ecosystem",
-                               additionalDogus: [], additionalComponents: []] + VERSIONS)
+                               additionalDogus: ["official/redmine"], additionalComponents: []] + VERSIONS)
 
         Map data = scriptMock.yamlFiles.get("integrationTests/mn_params_modified.yaml") as Map
         assertEquals(BLUEPRINT, data["Blueprint"])
+        assertEquals([], data["Necessary dogus"])
+        assertEquals([], data["Additional dogus"])
         assertEquals("2.1.0", data["Ecosystem Core Chart Version"])
         assertEquals("k8s/k8s-component-operator-crd:1.10.0", data["Component-Operator-CRD"])
         assertEquals("k8s/k8s-blueprint-operator-crd:3.3.0", data["Blueprint-Operator-CRD"])
