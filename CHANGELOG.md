@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 ### Added
 - `MNBlueprintEcoSystem`: multinode ecosystem from a fixed blueprint with pinned versions of ecosystem-core and the operator CRDs, ConfigMaps applied after setup, and `runBlueprintIntegrationTests()` to run the integration tests of all installed dogus
+- `MNBlueprintEcoSystem`: ecosystem-core is installed from the ITZ chart namespace `k8s-itz` (`MultiNodeEcoSystem` keeps `k8s`); the CRDs still come from `k8s`
 
 ### Changed
 - Build: CI uses ces-build-lib 6.1.1 on the cpu2mem4 workers, pom.xml no longer depends on ces-build-lib, Maven plugin and test dependency updates (no effect on library users)

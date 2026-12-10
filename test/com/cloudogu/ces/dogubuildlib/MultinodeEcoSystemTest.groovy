@@ -158,6 +158,7 @@ class MultiNodeEcoSystemTest {
 
         // 5) Ecosystem Core Chart Version from default
         assertEquals("1.2.3", data["Ecosystem Core Chart Version"])
+        assertEquals("k8s", data["Ecosystem-Core Chart Namespace"])
 
         // Optional: check for deleting file
         verify(script).sh("rm -f integrationTests/mn_params_modified.yaml")

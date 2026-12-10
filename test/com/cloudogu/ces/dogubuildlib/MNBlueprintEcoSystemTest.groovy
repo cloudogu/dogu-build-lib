@@ -106,6 +106,7 @@ spec:
         assertEquals([], data["Necessary dogus"])
         assertEquals([], data["Additional dogus"])
         assertEquals("2.1.0", data["Ecosystem Core Chart Version"])
+        assertEquals("k8s-itz", data["Ecosystem-Core Chart Namespace"])
         assertEquals("k8s/k8s-component-operator-crd:1.10.0", data["Component-Operator-CRD"])
         assertEquals("k8s/k8s-blueprint-operator-crd:3.3.0", data["Blueprint-Operator-CRD"])
     }

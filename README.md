@@ -169,6 +169,11 @@ Everything `MultiNodeEcoSystem.setup()` accepts, plus the options below. All dog
 - configMaps                       # [name: [key: value]], applied after setup (optional)
 - configMapFiles                   # list of manifest files, applied after setup (optional)
 
+The ecosystem-core chart is taken from the ITZ chart namespace `k8s-itz` (`MultiNodeEcoSystem` keeps using `k8s`),
+so `versionEcosystemCore` must be a version of the chart in `k8s-itz` (it pulls in the regular ecosystem-core chart as a dependency), and the blueprint should be the ITZ blueprint.
+The CRDs still come from `k8s`.
+
+New Coder workspaces (Multinode-Ecosystem from a blueprint) are named `test-bp-<clusterSuffix><random>` instead of `test-mn-...`.
 If `clustername` is set, setup fails when that workspace does not exist in Coder.
 
 Limits of the Coder template:

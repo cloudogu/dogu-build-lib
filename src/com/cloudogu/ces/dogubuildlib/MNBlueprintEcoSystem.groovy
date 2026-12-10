@@ -10,6 +10,8 @@ import groovy.json.JsonSlurperClassic
  * - setup() requires a blueprint and the versions of ecosystem-core, the component-operator CRD and the
  *   blueprint-operator CRD, and passes the blueprint to the Coder template. "Necessary dogus" and
  *   "Additional dogus" are left empty, so all dogus come from the blueprint.
+ * - The ecosystem-core chart is taken from the ITZ chart namespace "k8s-itz" instead of "k8s".
+ *   The CRDs still come from "k8s". The blueprint passed is expected to be the ITZ one.
  * - setup() fails fast if a reused workspace (clustername) does not exist.
  * - setup() applies ConfigMaps after the ecosystem is installed.
  * - runBlueprintIntegrationTests() runs the Cypress integration tests of every installed dogu that has some.
@@ -27,6 +29,12 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     static final String DEFAULT_CYPRESS_IMAGE = "cypress/included:7.1.0"
     static final String CONFIG_MAP_DIR = ".mn-blueprint"
     static final String BP_CODER_WORKSPACE_PREFIX = "test-bp-"
+    /**
+     * OCI namespace of the ITZ ecosystem-core chart, passed to the Coder template as "Ecosystem-Core Chart Namespace".
+     * The chart there depends on the regular ecosystem-core chart from "k8s", so versionEcosystemCore must be the
+     * version of the chart in this namespace. MultiNodeEcoSystem keeps using "k8s".
+     */
+    static final String ITZ_ECOSYSTEM_CORE_CHART_NAMESPACE = "k8s-itz"
 
     /** Blueprint YAML passed to the Coder template. */
     String blueprintYaml = ""
@@ -71,8 +79,8 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     }
 
     /**
-     * Writes the parameter file like MultiNodeEcoSystem, then sets the blueprint in it and empties the dogu lists,
-     * so all dogus come from the blueprint.
+     * Writes the parameter file like MultiNodeEcoSystem, then sets the blueprint in it, switches the ecosystem-core
+     * chart to the ITZ namespace and empties the dogu lists, so all dogus come from the blueprint.
      */
     @Override
     void createMNParameter(config = [:]) {
@@ -80,6 +88,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
 
         def data = script.readYaml(file: MN_PARAMETER_FILE)
         data['Blueprint'] = blueprintYaml
+        data['Ecosystem-Core Chart Namespace'] = ITZ_ECOSYSTEM_CORE_CHART_NAMESPACE
         data['Necessary dogus'] = []
         data['Additional dogus'] = []
         script.writeYaml(file: MN_PARAMETER_FILE, data: data, overwrite: true)
