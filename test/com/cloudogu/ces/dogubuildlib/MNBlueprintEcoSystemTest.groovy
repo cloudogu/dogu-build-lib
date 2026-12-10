@@ -44,6 +44,21 @@ spec:
     }
 
     @Test
+    void workspaceNameShouldUseBlueprintPrefix() {
+        MNBlueprintEcoSystem eco = new MNBlueprintEcoSystem(new ScriptMock(), "gcloudCreds", "coderCreds", "redmine-")
+
+        assertTrue(eco.coder_workspace.startsWith("test-bp-redmine-"))
+        assertEquals(eco.MN_CODER_WORKSPACE, eco.coder_workspace)
+        assertEquals(28, eco.coder_workspace.length())
+
+        MNBlueprintEcoSystem longSuffix = new MNBlueprintEcoSystem(new ScriptMock(), "gcloudCreds", "coderCreds", "a-very-long-cluster-suffix-")
+        assertEquals(32, longSuffix.coder_workspace.length())
+
+        // MultiNodeEcoSystem keeps its own prefix
+        assertTrue(new MultiNodeEcoSystem(new ScriptMock(), "gcloudCreds", "coderCreds").coder_workspace.startsWith("test-mn-"))
+    }
+
+    @Test
     void setupShouldFailWhenBlueprintAndVersionsAreMissing() {
         MNBlueprintEcoSystem eco = new MNBlueprintEcoSystem(new ScriptMock(), "gcloudCreds", "coderCreds")
 

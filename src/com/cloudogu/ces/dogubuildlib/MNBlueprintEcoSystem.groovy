@@ -26,12 +26,18 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     static final String CODER_WORKSPACE_OWNER = "team-ces"
     static final String DEFAULT_CYPRESS_IMAGE = "cypress/included:7.1.0"
     static final String CONFIG_MAP_DIR = ".mn-blueprint"
+    static final String BP_CODER_WORKSPACE_PREFIX = "test-bp-"
 
     /** Blueprint YAML passed to the Coder template. */
     String blueprintYaml = ""
 
     MNBlueprintEcoSystem(Object script, String gcloudCredentials, String coderCredentials, String clusterSuffix = "") {
         super(script, gcloudCredentials, coderCredentials, clusterSuffix)
+        // The parent constructor already built "test-mn-..." before fields of this class exist,
+        // so redeclaring MN_CODER_WORKSPACE here would not change the name: rebuild it instead.
+        String workspace = BP_CODER_WORKSPACE_PREFIX + clusterSuffix + CODER_SUFFIX
+        MN_CODER_WORKSPACE = workspace.substring(0, Math.min(32, workspace.length()))
+        coder_workspace = MN_CODER_WORKSPACE
     }
 
     /**
