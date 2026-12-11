@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Added
+- `Cypress` option `tags`: the Cucumber tag filter, passed as `--env TAGS=...` before Cypress 15.17 and as `--expose tags=...` from 15.17 on, from the version in `cypressImage`. Pipelines no longer have to pick the flag themselves
+- `Cypress` option `additionalCypressConfig`: extra `--config` values, merged into the library's single `--config` flag
+
+### Changed
+- Extra values extend the library's and never replace them: `additionalCypressEnv` can't override `TAGS` from `tags`, and `additionalCypressConfig` can't override `screenshotOnRunFailure`, `video` or the artifact folders
+- A run fails when `additionalCypressArgs` repeats a flag the library sets itself (`--config`/`-c`; `--env`/`-e` or `--expose` when the library sets them), because Cypress would keep only the last one. `-e` in `additionalCypressArgs` stays allowed when no `tags` and no `additionalCypressEnv` are set
 
 ## [v5.1.0] - 2026-12-11
 ### Added

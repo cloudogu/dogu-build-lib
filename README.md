@@ -167,11 +167,20 @@ timeoutInMinutes: 15,
 # Additional docker argument
 additionalDockerArgs: "",
 
-# Additional cypress argument
+# Additional cypress argument. Must not contain --config/-c, and no --env/-e or --expose where the
+# library sets them itself (tags, additionalCypressEnv): Cypress keeps only the last of a repeated flag.
+# The run fails on such a conflict.
 additionalCypressArgs: "",
 
-# Extra --env values to pass to cypress
+# Extra --env values to pass to cypress. TAGS from the tags option wins.
 additionalCypressEnv: [:]
+
+# Cucumber tag filter. Passed as --env TAGS=... before Cypress 15.17, as --expose tags=... from 15.17 on,
+# from the version in cypressImage. An image without a version (e.g. "latest") counts as older.
+tags: ""
+
+# Extra --config values. The library's own (screenshotOnRunFailure, video, the folders) win.
+additionalCypressConfig: [:]
 
 # Subdirectory prefix for archived videos/screenshots
 artifactPathPrefix: ""
@@ -180,7 +189,8 @@ artifactPathPrefix: ""
 #### Example
 
 ```groovy
-Cypress cy = new Cypress(script, [additionalCypressEnv: [TAGS: "not @ignore"]])
+Cypress cy = new Cypress(script, [tags: "not @ignore"])
+Cypress cy = new Cypress(script, [additionalCypressConfig: [defaultCommandTimeout: 10000]])
 Cypress cy = new Cypress(script, [artifactPathPrefix: "classic"])
 ```
 
