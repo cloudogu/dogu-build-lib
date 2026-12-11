@@ -30,7 +30,7 @@ class MultiNodeEcoSystem extends EcoSystem {
         this.ecosystem_blueprint = ECOSYSTEM_BLUEPRINT
     }
 
-    void provision(String mountPath, machineType = "n1-standard-4", int timeoutInMinutes = 5) {
+    void provision(String mountPath, machineType = "n1-standard-4", int timeoutInMinutes = 5, boolean preemptible = true) {
         script.error "provisioning is not supported in Multinode-Ecosystem - use setup(config = [:]) instead"
     }
 

@@ -52,8 +52,7 @@ class EcoSystemTest {
 
     @Test
     void shouldProvisionWithoutPreemption() {
-        ecoSystem.preemptible = false
-        ecoSystem.writeVagrantConfiguration("/dogu")
+        ecoSystem.writeVagrantConfiguration("/dogu", "n2-highmem-4", false)
         assert mockedScript.writenFile.contains('google.preemptible = false')
         assert mockedScript.writenFile.contains('google.on_host_maintenance = "MIGRATE"')
     }

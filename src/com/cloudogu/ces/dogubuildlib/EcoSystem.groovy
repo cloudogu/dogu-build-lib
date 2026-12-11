@@ -25,9 +25,6 @@ class EcoSystem {
     Vagrant vagrant
     String externalIP
     String mountPath
-    // GCE can stop a preemptible VM at any time and doesn't restart it. Set it to false before
-    // provision() for long runs, e.g. upgrade tests. A non-preemptible VM costs more.
-    boolean preemptible = true
 
     EcoSystem(script, String gcloudCredentials, String sshCredentials) {
         this.script = script
@@ -61,12 +58,16 @@ class EcoSystem {
         }
     }
 
-    void provision(String mountPath, machineType = "n1-standard-4", int timeoutInMinutes = 5) {
+    /**
+     * @param preemptible GCE can stop a preemptible VM at any time and doesn't restart it. Pass false
+     *                    for long runs, e.g. upgrade tests. A non-preemptible VM costs more.
+     */
+    void provision(String mountPath, machineType = "n1-standard-4", int timeoutInMinutes = 5, boolean preemptible = true) {
         script.dir('ecosystem') {
             script.git branch: 'develop', url: 'https://github.com/cloudogu/ecosystem', changelog: false, poll: false
         }
         script.timeout(time: timeoutInMinutes, unit: 'MINUTES') {
-            vagrant = createVagrant(mountPath, machineType)
+            vagrant = createVagrant(mountPath, machineType, preemptible)
             this.mountPath = mountPath
 
             vagrant.up()
@@ -494,12 +495,12 @@ class EcoSystem {
 }"""
     }
 
-    private Vagrant createVagrant(String mountPath, machineType = "n1-standard-4") {
-        writeVagrantConfiguration(mountPath, machineType)
+    private Vagrant createVagrant(String mountPath, machineType = "n1-standard-4", boolean preemptible = true) {
+        writeVagrantConfiguration(mountPath, machineType, preemptible)
         return new Vagrant(script, gcloudCredentials, sshCredentials)
     }
 
-    private void writeVagrantConfiguration(String mountPath, machineType = "n1-standard-4") {
+    private void writeVagrantConfiguration(String mountPath, machineType = "n1-standard-4", boolean preemptible = true) {
         script.writeFile file: 'Vagrantfile', text: """
 Vagrant.require_version ">= 1.9.0"
 

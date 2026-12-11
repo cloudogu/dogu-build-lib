@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
-- `EcoSystem.preemptible` (default `true`): set it to `false` before `provision()` to create a VM that GCE can't preempt. A preempted VM stops for good, which breaks long runs such as upgrade tests
+- `provision()` takes `preemptible` (default `true`): `false` creates a VM that GCE can't preempt. A preempted VM stops for good, which breaks long runs such as upgrade tests
 
 ## [v5.0.1] - 2026-12-09
 ### Fixed
