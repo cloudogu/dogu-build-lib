@@ -44,6 +44,19 @@ class EcoSystemTest {
     }
 
     @Test
+    void shouldProvisionWithBalancedDiskByDefault() {
+        ecoSystem.writeVagrantConfiguration("/dogu")
+        assert mockedScript.writenFile.contains('google.disk_type = "pd-balanced"')
+    }
+
+    @Test
+    void shouldProvisionWithCustomDiskType() {
+        ecoSystem.diskType = "pd-ssd"
+        ecoSystem.writeVagrantConfiguration("/dogu")
+        assert mockedScript.writenFile.contains('google.disk_type = "pd-ssd"')
+    }
+
+    @Test
     void shouldFormatDependencies() {
         String formatted = ecoSystem.formatDependencies(["registrator", "ldap", "cas"])
         assert formatted == '"registrator", "ldap", "cas"'

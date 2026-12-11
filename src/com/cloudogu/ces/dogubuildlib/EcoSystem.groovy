@@ -25,6 +25,9 @@ class EcoSystem {
     Vagrant vagrant
     String externalIP
     String mountPath
+    // GCE disk type of the VM, set before provision(). The SSD-backed pd-balanced commits much faster
+    // than the HDD-backed pd-standard, which slows down database migrations.
+    String diskType = "pd-balanced"
 
     EcoSystem(script, String gcloudCredentials, String sshCredentials) {
         this.script = script
@@ -529,6 +532,7 @@ Vagrant.configure(2) do |config|
     google.tags = ["http-server", "https-server", "setup"]
 
     google.disk_size = 100
+    google.disk_type = "${diskType}"
 
     override.ssh.username = ENV["SSH_USERNAME"]
     override.ssh.private_key_path = ENV["SSH_KEY"]
