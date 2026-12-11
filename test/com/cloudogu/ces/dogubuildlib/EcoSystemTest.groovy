@@ -44,6 +44,20 @@ class EcoSystemTest {
     }
 
     @Test
+    void shouldProvisionPreemptibleByDefault() {
+        ecoSystem.writeVagrantConfiguration("/dogu")
+        assert mockedScript.writenFile.contains('google.preemptible = true')
+        assert mockedScript.writenFile.contains('google.on_host_maintenance = "TERMINATE"')
+    }
+
+    @Test
+    void shouldProvisionWithoutPreemption() {
+        ecoSystem.writeVagrantConfiguration("/dogu", "n2-highmem-4", false)
+        assert mockedScript.writenFile.contains('google.preemptible = false')
+        assert mockedScript.writenFile.contains('google.on_host_maintenance = "MIGRATE"')
+    }
+
+    @Test
     void shouldProvisionWithBalancedDiskByDefault() {
         ecoSystem.writeVagrantConfiguration("/dogu")
         assert mockedScript.writenFile.contains('google.disk_type = "pd-balanced"')

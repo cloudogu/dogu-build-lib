@@ -61,12 +61,16 @@ class EcoSystem {
         }
     }
 
-    void provision(String mountPath, machineType = "n1-standard-4", int timeoutInMinutes = 5) {
+    /**
+     * @param preemptible GCE can stop a preemptible VM at any time and doesn't restart it. Pass false
+     *                    for long runs, e.g. upgrade tests. A non-preemptible VM costs more.
+     */
+    void provision(String mountPath, machineType = "n1-standard-4", int timeoutInMinutes = 5, boolean preemptible = true) {
         script.dir('ecosystem') {
             script.git branch: 'develop', url: 'https://github.com/cloudogu/ecosystem', changelog: false, poll: false
         }
         script.timeout(time: timeoutInMinutes, unit: 'MINUTES') {
-            vagrant = createVagrant(mountPath, machineType)
+            vagrant = createVagrant(mountPath, machineType, preemptible)
             this.mountPath = mountPath
 
             vagrant.up()
@@ -494,12 +498,12 @@ class EcoSystem {
 }"""
     }
 
-    private Vagrant createVagrant(String mountPath, machineType = "n1-standard-4") {
-        writeVagrantConfiguration(mountPath, machineType)
+    private Vagrant createVagrant(String mountPath, machineType = "n1-standard-4", boolean preemptible = true) {
+        writeVagrantConfiguration(mountPath, machineType, preemptible)
         return new Vagrant(script, gcloudCredentials, sshCredentials)
     }
 
-    private void writeVagrantConfiguration(String mountPath, machineType = "n1-standard-4") {
+    private void writeVagrantConfiguration(String mountPath, machineType = "n1-standard-4", boolean preemptible = true) {
         script.writeFile file: 'Vagrantfile', text: """
 Vagrant.require_version ">= 1.9.0"
 
@@ -522,10 +526,10 @@ Vagrant.configure(2) do |config|
     google.zone = "europe-west3-a"
     google.machine_type = "${machineType}"
 
-    # preemptible
-    google.preemptible = true
+    google.preemptible = ${preemptible}
     google.auto_restart = false
-    google.on_host_maintenance = "TERMINATE"
+    # A preemptible VM must stop on host maintenance, any other moves to another host.
+    google.on_host_maintenance = "${preemptible ? 'TERMINATE' : 'MIGRATE'}"
 
     google.name = "ces-dogu-" + Time.now.to_i.to_s
 

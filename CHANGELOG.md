@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
+- `provision()` takes `preemptible` (default `true`): `false` creates a VM that GCE can't preempt. A preempted VM stops for good, which breaks long runs such as upgrade tests
 - `EcoSystem.diskType`: the GCE disk type of the classic VM, set before `provision()`
 
 ### Changed
