@@ -389,7 +389,8 @@ EOF
         def ip = getExternalIP()
         def newUrl = "https://$ip"
 
-        def adminPW = script.sh(returnStdout: true, script: "coder ssh $coder_workspace \"kubectl get secret ldap-config -n ${currentConfig.namespace} -o jsonpath='{.data.config\\.yaml}' | base64 --decode | sed 's/^admin_password:[[:space:]]*//'\"").trim().replaceAll(/^'+|'+$/, "")
+        def ldapSecretYaml = script.sh(returnStdout: true, script: "coder ssh $coder_workspace \"kubectl get secret ldap-config -n ${currentConfig.namespace} -o jsonpath='{.data.config\\.yaml}' | base64 --decode\"")
+        def adminPW = script.readYaml(text: ldapSecretYaml).admin_password as String
         def adminUN = script.sh(returnStdout: true, script: "coder ssh $coder_workspace \"kubectl get configmap ldap-config -n ${currentConfig.namespace} -o jsonpath='{.data.config\\.yaml}' | grep '^admin_username:' | cut -d':' -f2 | xargs\"").trim().replaceAll(/^'+|'+$/, "")
         script.withEnv([
                 "NEW_URL=${newUrl}",
@@ -404,7 +405,9 @@ EOF
               sed -i "s|\\"AdminUsername\\": .*|\\"AdminUsername\\": \\"${ADMIN_UN}\\",|" ./integrationTests/cypress.config.*
               sed -i "s|\\"AdminGroup\\": .*|\\"AdminGroup\\": \\"cesAdmin\\",|" ./integrationTests/cypress.config.*
 
-              pw_escaped=$(printf '%s' "$ADMIN_PW" | sed -e 's/[\\\\&|]/\\\\&/g' -e 's/"/\\\\\\"/g')
+              # Escape for the TypeScript string first, then that result for the sed replacement.
+              pw_ts=$(printf '%s' "$ADMIN_PW" | sed 's/[\\\\"]/\\\\&/g')
+              pw_escaped=$(printf '%s' "$pw_ts" | sed 's/[\\\\&|]/\\\\&/g')
               sed -i "s|\\"AdminPassword\\": .*|\\"AdminPassword\\": \\"${pw_escaped}\\",|" ./integrationTests/cypress.config.*
             '''
         }

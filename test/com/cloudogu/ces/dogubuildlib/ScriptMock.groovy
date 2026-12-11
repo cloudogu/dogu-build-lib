@@ -1,6 +1,7 @@
 package com.cloudogu.ces.dogubuildlib
 
 import groovy.json.JsonSlurper
+import org.yaml.snakeyaml.Yaml
 
 class ScriptMock {
     def env = [WORKSPACE: "", HOME: ""]
@@ -210,6 +211,10 @@ class ScriptMock {
         }
 
         throw new InputMismatchException()
+    }
+
+    Object readYaml(Map<String, Object> args) {
+        return new Yaml().load(args.get('text') as String)
     }
 
     void writeJSON(Map<String, Object> args) {
