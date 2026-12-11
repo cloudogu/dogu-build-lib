@@ -1,7 +1,9 @@
 package com.cloudogu.ces.dogubuildlib
 
 import groovy.json.JsonSlurper
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mockito.ArgumentCaptor
 import org.mockito.Mockito
@@ -517,5 +519,95 @@ class MultiNodeEcoSystemTest {
 
         // Assert
         assertTrue(scriptMock.actualShMapArgs.contains("curl --insecure --silent --connect-timeout 5 --max-time 10 --output /dev/null --write-out '%{http_code}' https://1.2.3.4/cockpit || true"))
+    }
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder()
+
+    // The yamlValue arguments below are written the way gopkg.in/yaml.v3 encodes the password,
+    // which k8s-registry-lib uses to write config.yaml of the ldap-config secret.
+
+    @Test
+    void runCypressIntegrationTestsShouldPassPlainPasswordWithSedSpecialChars() {
+        assertAdminPasswordReachesCypressConfig(')abc&def|ghi', ')abc&def|ghi')
+    }
+
+    @Test
+    void runCypressIntegrationTestsShouldKeepTrailingSingleQuoteOfPlainPassword() {
+        assertAdminPasswordReachesCypressConfig("abc'", "abc'")
+    }
+
+    @Test
+    void runCypressIntegrationTestsShouldKeepLeadingSingleQuote() {
+        assertAdminPasswordReachesCypressConfig("'''abc'", "'abc")
+    }
+
+    @Test
+    void runCypressIntegrationTestsShouldUndoubleSingleQuoteInSingleQuotedPassword() {
+        assertAdminPasswordReachesCypressConfig("'!a''b'", "!a'b")
+    }
+
+    @Test
+    void runCypressIntegrationTestsShouldEscapeBackslashForTypeScript() {
+        assertAdminPasswordReachesCypressConfig('a\\b', 'a\\b')
+    }
+
+    @Test
+    void runCypressIntegrationTestsShouldEscapeDoubleQuoteForTypeScript() {
+        assertAdminPasswordReachesCypressConfig('a"b', 'a"b')
+    }
+
+    static class StopBeforeCypressRun extends RuntimeException {}
+
+    private void assertAdminPasswordReachesCypressConfig(String yamlValue, String password) {
+        // Arrange
+        ScriptMock scriptMock = new ScriptMock()
+        MultiNodeEcoSystem eco = new MultiNodeEcoSystem(scriptMock, "gcloudCreds", "coderCreds")
+        eco.currentConfig = [namespace: "ecosystem"]
+        eco.coder_workspace = "test-mn-abc"
+        scriptMock.expectedShRetValueForScript.put(
+                'coder ssh test-mn-abc "kubectl get services --namespace=ecosystem ces-loadbalancer -o jsonpath=\'{.status.loadBalancer.ingress[0].ip}\'"',
+                "1.2.3.4"
+        )
+        scriptMock.expectedShRetValueForScript.put(
+                'coder ssh test-mn-abc "kubectl get secret ldap-config -n ecosystem -o jsonpath=\'{.data.config\\.yaml}\' | base64 --decode"',
+                "admin_password: " + yamlValue + "\n"
+        )
+        scriptMock.expectedShRetValueForScript.put(
+                'coder ssh test-mn-abc "kubectl get configmap ldap-config -n ecosystem -o jsonpath=\'{.data.config\\.yaml}\' | grep \'^admin_username:\' | cut -d\':\' -f2 | xargs"',
+                "admin\n"
+        )
+        // The Cypress run itself isn't under test, so stop at its first command.
+        scriptMock.expectedShCommandToThrow.put("rm -rf integrationTests/cypress/videos", new StopBeforeCypressRun())
+
+        File cypressConfig = new File(tmp.newFolder("integrationTests"), "cypress.config.ts")
+        cypressConfig.text = '''export default defineConfig({
+  e2e: {
+    baseUrl: "https://old",
+    env: {
+      "AdminUsername": "old",
+      "AdminPassword": "old",
+      "AdminGroup": "old",
+    },
+  },
+});
+'''
+
+        // Act
+        assertThrows(StopBeforeCypressRun) { eco.runCypressIntegrationTests() }
+
+        Map<String, String> env = scriptMock.getActualWithEnv().collectEntries { String e -> e.split('=', 2) as List }
+        String configRewrite = scriptMock.actualShStringArgs.find { it.contains('AdminPassword') }
+        ProcessBuilder bash = new ProcessBuilder("bash", "-c", configRewrite).directory(tmp.root).redirectErrorStream(true)
+        bash.environment().putAll(env)
+        Process process = bash.start()
+        String output = process.inputStream.text
+        assertEquals("config rewrite failed: " + output, 0, process.waitFor())
+
+        // Assert
+        assertEquals("password handed to the config rewrite", password, env.ADMIN_PW)
+        String tsLiteral = '"' + password.replace('\\', '\\\\').replace('"', '\\"') + '"'
+        String passwordLine = cypressConfig.readLines().find { it.contains('"AdminPassword"') }.trim()
+        assertEquals('"AdminPassword": ' + tsLiteral + ',', passwordLine)
     }
 }
