@@ -13,6 +13,8 @@ import groovy.json.JsonSlurperClassic
  * - The ecosystem-core chart is taken from the ITZ chart namespace "k8s-itz" instead of "k8s".
  *   The CRDs still come from "k8s". The blueprint passed is expected to be the ITZ one.
  * - setup() fails fast if a reused workspace (clustername) does not exist.
+ * - setup() creates the StorageClass "longhorn-simple" on the GKE test cluster, because the ITZ chart uses it for
+ *   monitoring and support-archive volumes. It is backed by GKE persistent disks.
  * - setup() applies ConfigMaps after the ecosystem is installed.
  * - runBlueprintIntegrationTests() runs the Cypress integration tests of every installed dogu that has some.
  *
@@ -35,6 +37,11 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * version of the chart in this namespace. MultiNodeEcoSystem keeps using "k8s".
      */
     static final String ITZ_ECOSYSTEM_CORE_CHART_NAMESPACE = "k8s-itz"
+    /**
+     * StorageClass referenced by the ITZ ecosystem-core values (YAML anchor &storageClassName), which cannot be
+     * overridden through the Coder template. It is created on the test cluster with the GKE disk provisioner.
+     */
+    static final String ITZ_STORAGE_CLASS = "longhorn-simple"
 
     /** Blueprint YAML passed to the Coder template. */
     String blueprintYaml = ""
@@ -75,6 +82,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
 
         super.setup(config)
 
+        applyItzStorageClass()
         applyConfigMaps(config)
     }
 
@@ -237,8 +245,18 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         }
     }
 
+    /**
+     * Creates the StorageClass used by the ITZ chart. PVCs already waiting for it are provisioned once it exists.
+     * kubectl apply keeps this idempotent for reused workspaces.
+     */
+    void applyItzStorageClass() {
+        String file = "${CONFIG_MAP_DIR}/storageclass-${ITZ_STORAGE_CLASS}.yaml"
+        script.writeYaml(file: file, data: itzStorageClassManifest(), overwrite: true)
+        script.sh "kubectl apply -f ${file}"
+    }
+
     void applyConfigMaps(config) {
-        Map configMaps = config.configMaps ?: [:]
+        Map<String, Object> configMaps = (config.configMaps ?: [:]) as Map<String, Object>
         List configMapFiles = config.configMapFiles ?: []
         String namespace = currentConfig.namespace
 
@@ -308,6 +326,18 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     @NonCPS
     static String simpleDoguName(String fullName) {
         return fullName.contains("/") ? fullName.split("/")[1] : fullName
+    }
+
+    @NonCPS
+    static Map itzStorageClassManifest() {
+        return [apiVersion          : "storage.k8s.io/v1",
+                kind                : "StorageClass",
+                metadata            : [name: ITZ_STORAGE_CLASS],
+                provisioner         : "pd.csi.storage.gke.io",
+                parameters          : [type: "pd-balanced"],
+                volumeBindingMode   : "WaitForFirstConsumer",
+                allowVolumeExpansion: true,
+                reclaimPolicy       : "Delete"]
     }
 
     @NonCPS

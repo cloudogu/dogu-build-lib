@@ -138,6 +138,21 @@ spec:
     }
 
     @Test
+    void applyItzStorageClassShouldCreateLonghornSimpleOnGke() {
+        ScriptMock scriptMock = new ScriptMock()
+        MNBlueprintEcoSystem eco = new TestableEcoSystem(scriptMock)
+
+        eco.applyItzStorageClass()
+
+        Map manifest = scriptMock.yamlFiles.get(".mn-blueprint/storageclass-longhorn-simple.yaml") as Map
+        assertEquals("StorageClass", manifest.kind)
+        assertEquals([name: "longhorn-simple"], manifest.metadata)
+        assertEquals("pd.csi.storage.gke.io", manifest.provisioner)
+        assertEquals("WaitForFirstConsumer", manifest.volumeBindingMode)
+        assertEquals(["kubectl apply -f .mn-blueprint/storageclass-longhorn-simple.yaml"], scriptMock.actualShStringArgs)
+    }
+
+    @Test
     void applyConfigMapsShouldApplyInlineAndFileConfigMaps() {
         ScriptMock scriptMock = new ScriptMock()
         MNBlueprintEcoSystem eco = new TestableEcoSystem(scriptMock)
@@ -189,7 +204,10 @@ spec:
         assertEquals([timeoutInMinutes: 30, cypressImage: "cypress/included:13.6.0", artifactPathPrefix: "redmine"], eco.cypressRuns[0])
         assertEquals("cypress/included:7.1.0", eco.cypressRuns[1].cypressImage)
 
-        Map redmineCheckout = scriptMock.actualCheckoutArgs.find { it.userRemoteConfigs[0].url.contains("redmine") }
+        Map redmineCheckout = scriptMock.actualCheckoutArgs.find { Map args ->
+            List<Map> remotes = args.userRemoteConfigs as List<Map>
+            (remotes[0].url as String).contains("redmine")
+        }
         assertEquals([[name: "refs/tags/v5.1.3-4"]], redmineCheckout.branches)
 
         String summary = scriptMock.actualEcho.find { it.startsWith("Integration test summary") }
