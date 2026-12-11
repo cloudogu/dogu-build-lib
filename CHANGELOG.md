@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v5.1.0] - 2026-12-11
+### Added
+- `provision()` takes `preemptible` (default `true`): `false` creates a VM that GCE can't preempt. A preempted VM stops for good, which breaks long runs such as upgrade tests
+- `EcoSystem.diskType`: the GCE disk type of the classic VM, set before `provision()`
+
+### Changed
+- Classic VMs get a `pd-balanced` disk instead of `pd-standard`. Database migrations on the HDD-backed `pd-standard` were bound by commit latency: a fresh Easy8 install took over 30 minutes at 6 % CPU. Set `diskType = "pd-standard"` for the old behavior
+
 ## [v5.0.1] - 2026-12-09
 ### Fixed
 - `MultiNodeEcoSystem.destroy()` deletes the coder workspace also when `setup()` failed, e.g. on a GCP quota. Before, the workspace and its GKE cluster were left running

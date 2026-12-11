@@ -92,6 +92,20 @@ class MultiNodeEcoSystemTest {
     }
 
     @Test
+    void provisionWithAllParametersShouldThrowError() {
+        ScriptStub script = Mockito.mock(ScriptStub.class)
+        doAnswer({ invocation -> throw new RuntimeException(invocation.getArgument(0) as String) }).when(script).error(anyString())
+        MultiNodeEcoSystem eco = new MultiNodeEcoSystem(script, "gcloudCreds", "coderCreds")
+
+        // Without an override for every signature, this call would provision a classic VM.
+        RuntimeException ex = assertThrows(RuntimeException) {
+            eco.provision("/mnt", "n2-highmem-4", 30, false)
+        }
+
+        assertTrue(ex.message.contains("provisioning is not supported in Multinode-Ecosystem"))
+    }
+
+    @Test
     void escapeTokenShouldEscapeDollarSigns() {
         assertEquals("abc\\\$def", MultiNodeEcoSystem.escapeToken("abc\$def"))
         assertEquals("\\\$TOKEN", MultiNodeEcoSystem.escapeToken("\$TOKEN"))
