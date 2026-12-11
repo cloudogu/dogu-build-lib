@@ -44,6 +44,21 @@ class EcoSystemTest {
     }
 
     @Test
+    void shouldProvisionPreemptibleByDefault() {
+        ecoSystem.writeVagrantConfiguration("/dogu")
+        assert mockedScript.writenFile.contains('google.preemptible = true')
+        assert mockedScript.writenFile.contains('google.on_host_maintenance = "TERMINATE"')
+    }
+
+    @Test
+    void shouldProvisionWithoutPreemption() {
+        ecoSystem.preemptible = false
+        ecoSystem.writeVagrantConfiguration("/dogu")
+        assert mockedScript.writenFile.contains('google.preemptible = false')
+        assert mockedScript.writenFile.contains('google.on_host_maintenance = "MIGRATE"')
+    }
+
+    @Test
     void shouldFormatDependencies() {
         String formatted = ecoSystem.formatDependencies(["registrator", "ldap", "cas"])
         assert formatted == '"registrator", "ldap", "cas"'

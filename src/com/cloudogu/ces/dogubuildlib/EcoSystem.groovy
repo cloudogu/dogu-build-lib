@@ -25,6 +25,9 @@ class EcoSystem {
     Vagrant vagrant
     String externalIP
     String mountPath
+    // GCE can stop a preemptible VM at any time and doesn't restart it. Set it to false before
+    // provision() for long runs, e.g. upgrade tests. A non-preemptible VM costs more.
+    boolean preemptible = true
 
     EcoSystem(script, String gcloudCredentials, String sshCredentials) {
         this.script = script
@@ -519,10 +522,10 @@ Vagrant.configure(2) do |config|
     google.zone = "europe-west3-a"
     google.machine_type = "${machineType}"
 
-    # preemptible
-    google.preemptible = true
+    google.preemptible = ${preemptible}
     google.auto_restart = false
-    google.on_host_maintenance = "TERMINATE"
+    # A preemptible VM must stop on host maintenance, any other moves to another host.
+    google.on_host_maintenance = "${preemptible ? 'TERMINATE' : 'MIGRATE'}"
 
     google.name = "ces-dogu-" + Time.now.to_i.to_s
 
