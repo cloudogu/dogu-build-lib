@@ -7,6 +7,9 @@ import groovy.json.JsonSlurperClassic
  * Multinode ecosystem set up from a fixed blueprint with pinned versions of ecosystem-core and the operator CRDs.
  *
  * Differences to MultiNodeEcoSystem:
+ * - The workspace is created from the Coder template "k8s-ces-cluster-with-blueprint" instead of "k8s-ces-cluster".
+ *   It has the same parameters, and additionally creates the ConfigMap and Secret "blueprint-config" that the ITZ
+ *   blueprint references, before the blueprint is applied.
  * - setup() requires a blueprint and the versions of ecosystem-core, the component-operator CRD and the
  *   blueprint-operator CRD, and passes the blueprint to the Coder template. "Necessary dogus" and
  *   "Additional dogus" are left empty, so all dogus come from the blueprint.
@@ -33,6 +36,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     static final String DEFAULT_CYPRESS_IMAGE = "cypress/included:7.1.0"
     static final String CONFIG_MAP_DIR = ".mn-blueprint"
     static final String BP_CODER_WORKSPACE_PREFIX = "test-bp-"
+    static final String BP_CODER_TEMPLATE = "k8s-ces-cluster-with-blueprint"
     /**
      * OCI namespace of the ITZ ecosystem-core chart, passed to the Coder template as "Ecosystem-Core Chart Namespace".
      * The chart there depends on the regular ecosystem-core chart from "k8s", so versionEcosystemCore must be the
@@ -57,6 +61,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         String workspace = BP_CODER_WORKSPACE_PREFIX + clusterSuffix + CODER_SUFFIX
         MN_CODER_WORKSPACE = workspace.substring(0, Math.min(32, workspace.length()))
         coder_workspace = MN_CODER_WORKSPACE
+        MN_CODER_TEMPLATE = BP_CODER_TEMPLATE
     }
 
     /**

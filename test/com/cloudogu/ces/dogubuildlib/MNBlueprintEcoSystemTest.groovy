@@ -59,6 +59,13 @@ spec:
     }
 
     @Test
+    void shouldUseBlueprintCoderTemplate() {
+        assertEquals("k8s-ces-cluster-with-blueprint", new MNBlueprintEcoSystem(new ScriptMock(), "gcloudCreds", "coderCreds").MN_CODER_TEMPLATE)
+        // MultiNodeEcoSystem keeps its own template
+        assertEquals("k8s-ces-cluster", new MultiNodeEcoSystem(new ScriptMock(), "gcloudCreds", "coderCreds").MN_CODER_TEMPLATE)
+    }
+
+    @Test
     void setupShouldFailWhenBlueprintAndVersionsAreMissing() {
         MNBlueprintEcoSystem eco = new MNBlueprintEcoSystem(new ScriptMock(), "gcloudCreds", "coderCreds")
 
