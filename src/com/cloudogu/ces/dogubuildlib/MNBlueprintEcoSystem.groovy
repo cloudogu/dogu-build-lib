@@ -22,6 +22,7 @@ import groovy.json.JsonSlurperClassic
  * - setup() waits until every component is healthy and fails the build otherwise, because the blueprint's
  *   EcosystemHealthy condition only covers dogus.
  * - runBlueprintIntegrationTests() runs the Cypress integration tests of every installed dogu that has some.
+ * - upgrade() upgrades the operator CRDs, ecosystem-core and the blueprint of the running ecosystem.
  *
  * Limits of the Coder template (k8s-ces-cluster), which this class cannot change:
  * - With a blueprint, the template ignores "Necessary dogus" and "Additional dogus", so additionalDogus has no effect.
@@ -50,6 +51,16 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     static final String ITZ_STORAGE_CLASS = "longhorn-simple"
     static final int DEFAULT_COMPONENT_HEALTH_TIMEOUT_MINUTES = 15
     static final int COMPONENT_HEALTH_POLL_SECONDS = 10
+    static final int DEFAULT_UPGRADE_TIMEOUT_MINUTES = 30
+    static final String HELM_REGISTRY = "registry.cloudogu.com"
+    /** Credentials for registry.cloudogu.com, the same ones MultiNodeEcoSystem uses for docker login. */
+    static final String HELM_REGISTRY_CREDENTIALS = "cesmarvin-setup"
+    /** OCI namespace of the CRD charts and of the regular ecosystem-core chart. */
+    static final String K8S_CHART_NAMESPACE = "k8s"
+    /** Helm release names, as created by the ces-module of the Coder template. */
+    static final String ECOSYSTEM_CORE_RELEASE = "ecosystem-core"
+    static final String COMPONENT_OPERATOR_CRD_RELEASE = "k8s-component-operator-crd"
+    static final String BLUEPRINT_OPERATOR_CRD_RELEASE = "k8s-blueprint-operator-crd"
 
     /** Blueprint YAML passed to the Coder template. */
     String blueprintYaml = ""
@@ -240,6 +251,144 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         return parseDogus(json)
     }
 
+    /**
+     * Upgrades the running ecosystem: first the operator CRDs, then ecosystem-core, then the blueprint, in that order,
+     * each only if it is given. Waits until all components and the upgraded dogus are healthy and fails the build
+     * otherwise. Needs a successful setup() before, since it uses its cluster connection and blueprint.
+     *
+     * Config (at least one of them):
+     * - versionK8SComponentOperatorCrd, versionK8SBlueprintOperatorCrd: new versions of the CRD charts from "k8s"
+     * - versionEcosystemCore: new version of the ITZ ecosystem-core chart from "k8s-itz"
+     * - blueprintFile or blueprint: the new blueprint, see upgradeBlueprint()
+     *
+     * Optional config:
+     * - upgradeTimeoutMinutes: how long to wait for each step, default 30
+     *
+     * The charts are upgraded with helm on the Jenkins agent, keeping the values the Coder template installed them
+     * with (--reset-then-reuse-values: new chart defaults plus the previous values).
+     */
+    void upgrade(config = [:]) {
+        List<String> chartKeys = ["versionK8SComponentOperatorCrd", "versionK8SBlueprintOperatorCrd", "versionEcosystemCore"]
+        boolean chartsChange = false
+        for (int i = 0; i < chartKeys.size(); i++) {
+            chartsChange = chartsChange || config[chartKeys[i]]
+        }
+        boolean blueprintChanges = config.blueprintFile || config.blueprint
+        if (!chartsChange && !blueprintChanges) {
+            script.error "MNBlueprintEcoSystem.upgrade() requires at least one of: ${chartKeys.join(', ')}, blueprintFile or blueprint"
+        }
+        if (blueprintChanges && !blueprintYaml) {
+            script.error "MNBlueprintEcoSystem.upgrade() needs setup() first: the blueprint of the setup is missing"
+        }
+        int timeoutMinutes = (config.upgradeTimeoutMinutes ?: DEFAULT_UPGRADE_TIMEOUT_MINUTES) as int
+
+        if (chartsChange) {
+            installHelm()
+            helmRegistryLogin()
+            if (config.versionK8SComponentOperatorCrd) {
+                helmUpgrade(COMPONENT_OPERATOR_CRD_RELEASE, K8S_CHART_NAMESPACE, COMPONENT_OPERATOR_CRD_RELEASE,
+                        config.versionK8SComponentOperatorCrd as String, timeoutMinutes)
+            }
+            if (config.versionK8SBlueprintOperatorCrd) {
+                helmUpgrade(BLUEPRINT_OPERATOR_CRD_RELEASE, K8S_CHART_NAMESPACE, BLUEPRINT_OPERATOR_CRD_RELEASE,
+                        config.versionK8SBlueprintOperatorCrd as String, timeoutMinutes)
+            }
+            if (config.versionEcosystemCore) {
+                helmUpgrade(ECOSYSTEM_CORE_RELEASE, ITZ_ECOSYSTEM_CORE_CHART_NAMESPACE, "ecosystem-core",
+                        config.versionEcosystemCore as String, timeoutMinutes)
+            }
+            // helm --wait does not cover the Component CRs: wait until the component operator upgraded all of them,
+            // and before the blueprint, because the blueprint operator itself may have been upgraded
+            waitForComponentsHealthy(timeoutMinutes)
+        }
+
+        if (blueprintChanges) {
+            Map expectedDogus = upgradeBlueprint(readBlueprint(config))
+            waitForBlueprintUpgraded(expectedDogus, timeoutMinutes)
+            waitForComponentsHealthy(timeoutMinutes)
+        }
+        script.echo "Upgrade finished"
+    }
+
+    /**
+     * Replaces the spec of the Blueprint CR the Coder template created with the new blueprint.
+     *
+     * The template does not apply the blueprint as passed: its ces-module merges its own dogus (cas, ldap, postfix),
+     * dogu config (whole ldap and cas config) and global config (fqdn, domain, password policy, ...) into it. Those
+     * parts are kept, see mergeUpgradeBlueprint(). Returns the expected version of every dogu that is not absent.
+     */
+    Map<String, String> upgradeBlueprint(String newYaml) {
+        String namespace = currentConfig.namespace
+        String currentJson = script.sh(returnStdout: true,
+                script: "kubectl get blueprint ${ecosystem_blueprint} --namespace=${namespace} -o json")
+        Map current = parseJson(currentJson)
+        Map oldPassed = script.readYaml(text: blueprintYaml) as Map
+        Map newPassed = script.readYaml(text: newYaml) as Map
+
+        Map manifest = mergeUpgradeBlueprint(current, oldPassed, newPassed)
+        String file = "${CONFIG_MAP_DIR}/blueprint-upgrade.yaml"
+        script.writeYaml(file: file, data: manifest, overwrite: true)
+        // replace, not apply: the whole spec is replaced, and the resourceVersion fails it if the CR changed meanwhile
+        script.sh "kubectl replace --namespace=${namespace} -f ${file}"
+        blueprintYaml = newYaml
+        script.echo "Blueprint ${ecosystem_blueprint} upgraded"
+        return expectedDoguVersions(manifest)
+    }
+
+    /**
+     * Waits until the blueprint is healthy and completed, and every dogu of the blueprint that is installed runs the
+     * expected version and is available. Dogus without a Dogu CR are not waited for, since they may be masked.
+     */
+    void waitForBlueprintUpgraded(Map<String, String> expectedDogus, int timeoutMinutes) {
+        String namespace = currentConfig.namespace
+        int attempts = Math.max(1, (int) (timeoutMinutes * 60 / COMPONENT_HEALTH_POLL_SECONDS))
+        String waitingFor = ""
+        for (int i = 0; i < attempts; i++) {
+            String conditions = script.sh(returnStdout: true, script: "kubectl get blueprint ${ecosystem_blueprint} --namespace=${namespace} " +
+                    "-o jsonpath='{.status.conditions[?(@.type==\"EcosystemHealthy\")].status} {.status.conditions[?(@.type==\"Completed\")].status}'").trim()
+            String dogusJson = script.sh(returnStdout: true, script: "kubectl get dogus --namespace=${namespace} -o json")
+            List<String> pending = pendingDogus(expectedDogus, parseDoguStates(dogusJson))
+            if (conditions == "True True" && pending.isEmpty()) {
+                script.echo "Blueprint upgraded, all dogus are at their expected version and available"
+                return
+            }
+            waitingFor = "blueprint EcosystemHealthy/Completed: '${conditions}'" + (pending ? ", dogus: ${pending.join(', ')}" : "")
+            script.echo "Blueprint upgrade not finished yet, waiting ${COMPONENT_HEALTH_POLL_SECONDS} seconds: ${waitingFor}"
+            // Jenkins "sleep" step. The Map form is required: with a number, Groovy's built-in sleep(long ms) wins.
+            //noinspection UnnecessaryQualifiedReference,GroovyAssignabilityCheck
+            script.sleep(time: COMPONENT_HEALTH_POLL_SECONDS, unit: 'SECONDS')
+        }
+        script.error "Blueprint upgrade not finished after ${timeoutMinutes} minutes: ${waitingFor}"
+    }
+
+    /** Installs helm on the Jenkins agent from the official apt repository, unless it is already there. */
+    void installHelm() {
+        script.sh '''
+            if ! command -v helm >/dev/null; then
+              curl -fsSL https://packages.buildkite.com/helm-linux/helm-debian/gpgkey | gpg --dearmor | sudo tee /usr/share/keyrings/helm.gpg > /dev/null
+              echo "deb [signed-by=/usr/share/keyrings/helm.gpg] https://packages.buildkite.com/helm-linux/helm-debian/any/ any main" | sudo tee /etc/apt/sources.list.d/helm-stable-debian.list
+              sudo apt update
+              sudo apt install -y helm
+            fi
+            helm version
+        '''
+    }
+
+    void helmRegistryLogin() {
+        script.withCredentials([[$class: 'UsernamePasswordMultiBinding', credentialsId: HELM_REGISTRY_CREDENTIALS,
+                                 usernameVariable: 'HELM_REGISTRY_USER', passwordVariable: 'HELM_REGISTRY_PASSWORD']]) {
+            // Single quotes: the shell resolves the variables, so the credentials never end up in the command text
+            script.sh 'printf "%s" "$HELM_REGISTRY_PASSWORD" | helm registry login ' + HELM_REGISTRY +
+                    ' --username "$HELM_REGISTRY_USER" --password-stdin'
+        }
+    }
+
+    void helmUpgrade(String release, String chartNamespace, String chart, String version, int timeoutMinutes) {
+        script.echo "Upgrading ${release} to ${chartNamespace}/${chart}:${version}"
+        script.sh "helm upgrade ${release} oci://${HELM_REGISTRY}/${chartNamespace}/${chart} --version ${version} " +
+                "--namespace ${currentConfig.namespace} --reset-then-reuse-values --wait --wait-for-jobs --timeout ${timeoutMinutes}m"
+    }
+
     void ensureWorkspaceExists(String workspace) {
         String status = ""
         script.withCredentials([script.string(credentialsId: "${this.coderCredentials}", variable: 'token')]) {
@@ -346,21 +495,189 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         def parsed = new JsonSlurperClassic().parseText(json)
         List<Map> components = []
         parsed.items.each { item ->
-            components << [name  : item.metadata?.name as String,
-                           health: (item.status?.health ?: "") as String,
-                           status: (item.status?.status ?: "") as String]
+            components << [name            : item.metadata?.name as String,
+                           health          : (item.status?.health ?: "") as String,
+                           status          : (item.status?.status ?: "") as String,
+                           version         : (item.spec?.version ?: "") as String,
+                           installedVersion: (item.status?.installedVersion ?: "") as String]
         }
         return components.sort { it.name }
     }
 
     /**
-     * Returns "name (health: x, status: y)" for every component whose health is not "available".
+     * Returns "name (health: x, status: y)" for every component whose health is not "available", and
+     * "name (installed: x, expected: y)" for every component that does not run the version of its spec yet,
+     * e.g. during an upgrade. Components without a version in their spec are only checked for their health.
      */
     @NonCPS
     static List<String> unhealthyComponents(List<Map> components) {
-        return components.findAll { it.health != "available" }.collect {
-            "${it.name} (health: ${it.health ?: 'pending'}, status: ${it.status ?: '-'})".toString()
+        List<String> result = []
+        components.each {
+            if (it.health != "available") {
+                result << "${it.name} (health: ${it.health ?: 'pending'}, status: ${it.status ?: '-'})".toString()
+            } else if (it.version && it.installedVersion && it.version != it.installedVersion) {
+                result << "${it.name} (installed: ${it.installedVersion}, expected: ${it.version})".toString()
+            }
         }
+        return result
+    }
+
+    @NonCPS
+    static Map parseJson(String json) {
+        return new JsonSlurperClassic().parseText(json) as Map
+    }
+
+    /**
+     * Reads full name, installed version and health of all Dogu CRs, by full name.
+     */
+    @NonCPS
+    static Map<String, Map> parseDoguStates(String json) {
+        def parsed = new JsonSlurperClassic().parseText(json)
+        Map<String, Map> states = [:]
+        parsed.items.each { item ->
+            if (item.spec?.name) {
+                states[item.spec.name as String] = [installedVersion: (item.status?.installedVersion ?: "") as String,
+                                                    health          : (item.status?.health ?: "") as String]
+            }
+        }
+        return states
+    }
+
+    /**
+     * Returns "name (installed: x, expected: y, health: z)" for every expected dogu that is installed but not yet at
+     * its expected version or not available. Dogus without a Dogu CR are skipped, since they may be masked.
+     */
+    @NonCPS
+    static List<String> pendingDogus(Map<String, String> expected, Map<String, Map> states) {
+        List<String> pending = []
+        expected.each { String name, String version ->
+            Map state = states[name]
+            if (state != null && (state.installedVersion != version || state.health != "available")) {
+                pending << "${name} (installed: ${state.installedVersion ?: '-'}, expected: ${version}, health: ${state.health ?: 'pending'})".toString()
+            }
+        }
+        return pending
+    }
+
+    /**
+     * Version of every dogu of the Blueprint manifest that is not absent, by full name. Dogus with version "latest"
+     * or without a version are left out, since their exact version is unknown.
+     */
+    @NonCPS
+    static Map<String, String> expectedDoguVersions(Map manifest) {
+        Map<String, String> versions = [:]
+        (manifest.spec?.blueprint?.dogus ?: []).each { dogu ->
+            if (!dogu.absent && dogu.version && dogu.version != "latest") {
+                versions[dogu.name as String] = dogu.version as String
+            }
+        }
+        return versions
+    }
+
+    /**
+     * Builds the Blueprint CR for an upgrade from the current CR, the blueprint passed to setup() and the new one.
+     *
+     * Everything the Coder template's ces-module added to or changed in the passed blueprint is kept: an entry of the
+     * current CR (a dogu, the config of a dogu, a global config key) counts as set by the template when the blueprint
+     * of the setup did not have it or had it different. All other entries come from the new blueprint, so entries
+     * removed there are removed. The rest of the spec (displayName, blueprintMask, ...) comes from the new blueprint,
+     * "stopped" from the current CR. Name, namespace, labels and resourceVersion are those of the current CR.
+     */
+    @NonCPS
+    static Map mergeUpgradeBlueprint(Map current, Map oldPassed, Map newPassed) {
+        Map currentBlueprint = (current.spec?.blueprint ?: [:]) as Map
+        Map oldBlueprint = (oldPassed.spec?.blueprint ?: [:]) as Map
+        Map newBlueprint = (newPassed.spec?.blueprint ?: [:]) as Map
+
+        Map blueprint = new LinkedHashMap(newBlueprint)
+        blueprint.dogus = mergeKeptEntries(currentBlueprint.dogus as List, oldBlueprint.dogus as List, newBlueprint.dogus as List, "name")
+        blueprint.config = [
+                dogus : mergeKeptMap(currentBlueprint.config?.dogus as Map, oldBlueprint.config?.dogus as Map, newBlueprint.config?.dogus as Map),
+                global: mergeKeptEntries(currentBlueprint.config?.global as List, oldBlueprint.config?.global as List, newBlueprint.config?.global as List, "key"),
+        ]
+        if (currentBlueprint.containsKey("stopped")) {
+            blueprint.stopped = currentBlueprint.stopped
+        }
+
+        Map spec = new LinkedHashMap((newPassed.spec ?: [:]) as Map)
+        spec.blueprint = blueprint
+        if (current.spec?.containsKey("stopped")) {
+            spec.stopped = current.spec.stopped
+        }
+
+        Map metadata = [name           : current.metadata.name,
+                        namespace      : current.metadata.namespace,
+                        resourceVersion: current.metadata.resourceVersion]
+        if (current.metadata.labels) {
+            metadata.labels = current.metadata.labels
+        }
+        return [apiVersion: current.apiVersion, kind: current.kind, metadata: metadata, spec: spec]
+    }
+
+    /** mergeUpgradeBlueprint() for lists of maps identified by idKey, e.g. dogus by "name". Keeps the new order. */
+    @NonCPS
+    static List mergeKeptEntries(List current, List oldPassed, List newPassed, String idKey) {
+        Map currentById = byId(current, idKey)
+        Map oldById = byId(oldPassed, idKey)
+        Map keptById = currentById.findAll { id, entry -> setByTemplate(entry, oldById[id]) }
+
+        List result = []
+        (newPassed ?: []).each { entry ->
+            def id = entry[idKey]
+            result << (keptById.containsKey(id) ? keptById.remove(id) : entry)
+        }
+        result.addAll(keptById.values())
+        return result
+    }
+
+    /** mergeUpgradeBlueprint() for maps, e.g. dogu config by dogu name. */
+    @NonCPS
+    static Map mergeKeptMap(Map current, Map oldPassed, Map newPassed) {
+        Map result = new LinkedHashMap(newPassed ?: [:])
+        (current ?: [:]).each { key, value ->
+            if (setByTemplate(value, (oldPassed ?: [:])[key])) {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
+    @NonCPS
+    private static Map byId(List entries, String idKey) {
+        Map result = new LinkedHashMap()
+        (entries ?: []).each { result[it[idKey]] = it }
+        return result
+    }
+
+    /**
+     * True if the current entry was not in the blueprint of the setup or differs from it. Values the API server or
+     * the YAML round trip may add or drop (null, false, empty) are ignored when comparing.
+     */
+    @NonCPS
+    private static boolean setByTemplate(Object currentEntry, Object oldEntry) {
+        return oldEntry == null || normalized(currentEntry) != normalized(oldEntry)
+    }
+
+    @NonCPS
+    private static Object normalized(Object value) {
+        if (value instanceof Map) {
+            Map result = new TreeMap()
+            value.each { k, v ->
+                Object n = normalized(v)
+                if (n != null) {
+                    result[k as String] = n
+                }
+            }
+            return result.isEmpty() ? null : result
+        }
+        if (value instanceof List) {
+            List result = value.collect { normalized(it) }
+            return result.isEmpty() ? null : result
+        }
+        if (value == null || value == false || value == "") {
+            return null
+        }
+        return value.toString()
     }
 
     @NonCPS

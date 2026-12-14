@@ -1,6 +1,8 @@
 package com.cloudogu.ces.dogubuildlib
 
+import groovy.json.JsonOutput
 import org.junit.Test
+import org.yaml.snakeyaml.Yaml
 
 import static org.junit.Assert.*
 
@@ -201,6 +203,243 @@ spec:
 
         assertEquals("Components not healthy after 1 minutes: k8s-prometheus (health: unavailable, status: installed)", ex.message)
         assertEquals(60f, scriptMock.milliSecondsSleeped, 0f)
+    }
+
+    @Test
+    void unhealthyComponentsShouldReportComponentsNotAtTheirSpecVersion() {
+        List<Map> components = [
+                [name: "k8s-loki", health: "available", status: "installed", version: "3.5.0-2", installedVersion: "3.4.0-1"],
+                [name: "k8s-dogu-operator", health: "available", status: "installed", version: "3.10.0", installedVersion: "3.10.0"],
+                [name: "k8s-longhorn", health: "available", status: "installed", version: "", installedVersion: "1.8.0"],
+        ]
+
+        assertEquals(["k8s-loki (installed: 3.4.0-1, expected: 3.5.0-2)"], MNBlueprintEcoSystem.unhealthyComponents(components))
+    }
+
+    static final String GET_BLUEPRINT = "kubectl get blueprint blueprint-ces-module --namespace=ecosystem -o json"
+    static final String GET_BLUEPRINT_CONDITIONS = "kubectl get blueprint blueprint-ces-module --namespace=ecosystem " +
+            "-o jsonpath='{.status.conditions[?(@.type==\"EcosystemHealthy\")].status} {.status.conditions[?(@.type==\"Completed\")].status}'"
+    static final String GET_DOGUS = "kubectl get dogus --namespace=ecosystem -o json"
+
+    /** Blueprint passed to setup(). */
+    static final String OLD_BLUEPRINT = """apiVersion: k8s.cloudogu.com/v3
+kind: Blueprint
+metadata:
+  name: blueprint
+spec:
+  displayName: Blueprint SI 1
+  blueprint:
+    dogus:
+      - name: official/redmine
+        version: 5.1.3-4
+    config:
+      dogus:
+        ldap:
+          - key: password_change/mail_subject
+            configRef: {name: blueprint-config, key: ldap.password_change-mail_subject}
+        redmine:
+          - key: logging/root
+            value: ERROR
+      global:
+        - key: fqdn
+          configRef: {name: blueprint-config, key: global.fqdn}
+        - key: mail_address
+          value: old@ces.invalid
+"""
+
+    /** Blueprint CR as the Coder template created it from OLD_BLUEPRINT, read back from the cluster. */
+    static final Map CURRENT_CR = [
+            apiVersion: "k8s.cloudogu.com/v3",
+            kind      : "Blueprint",
+            metadata  : [name: "blueprint-ces-module", namespace: "ecosystem", resourceVersion: "4711",
+                         labels: [app: "ces"], uid: "abc", generation: 1],
+            spec      : [
+                    displayName: "Blueprint SI 1",
+                    blueprint  : [
+                            stopped: false,
+                            dogus  : [
+                                    // absent: false added by the API server, not a change by the template
+                                    [name: "official/redmine", version: "5.1.3-4", absent: false],
+                                    [name: "official/cas", version: "7.2.0-1"],
+                                    [name: "official/ldap", version: "2.6.8-3"],
+                                    [name: "official/postfix", version: "3.10.2-1"],
+                            ],
+                            config : [
+                                    dogus : [
+                                            ldap   : [[key: "admin_username", value: "team-ces"]],
+                                            redmine: [[key: "logging/root", value: "ERROR"]],
+                                    ],
+                                    global: [
+                                            [key: "fqdn", value: "34.1.2.3"],
+                                            [key: "mail_address", value: "old@ces.invalid"],
+                                            [key: "password-policy/min_length", value: "1"],
+                                    ],
+                            ],
+                    ],
+            ],
+            status    : [conditions: []],
+    ]
+
+    static final String NEW_BLUEPRINT = """apiVersion: k8s.cloudogu.com/v3
+kind: Blueprint
+metadata:
+  name: blueprint
+spec:
+  displayName: Blueprint SI 2
+  blueprintMask:
+    crRef: {name: blueprint-mask}
+  blueprint:
+    dogus:
+      - name: official/redmine
+        version: 5.1.4-1
+      - name: official/scm
+        version: 3.11.0-1
+      - name: official/cas
+        version: 7.3.0-1
+    config:
+      dogus:
+        ldap:
+          - key: password_change/mail_text
+            configRef: {name: blueprint-config, key: ldap.password_change-mail_text}
+        redmine:
+          - key: logging/root
+            value: WARN
+      global:
+        - key: fqdn
+          configRef: {name: blueprint-config, key: global.fqdn}
+        - key: mail_address
+          value: new@ces.invalid
+"""
+
+    @Test
+    void mergeUpgradeBlueprintShouldTakeNewBlueprintAndKeepWhatTheTemplateSet() {
+        def yaml = new Yaml()
+        Map merged = MNBlueprintEcoSystem.mergeUpgradeBlueprint(CURRENT_CR, yaml.load(OLD_BLUEPRINT) as Map, yaml.load(NEW_BLUEPRINT) as Map)
+
+        assertEquals([name: "blueprint-ces-module", namespace: "ecosystem", resourceVersion: "4711", labels: [app: "ces"]], merged.metadata)
+        assertEquals("Blueprint SI 2", merged.spec.displayName)
+        assertEquals([crRef: [name: "blueprint-mask"]], merged.spec.blueprintMask)
+        assertEquals(false, merged.spec.blueprint.stopped)
+        assertFalse(merged.containsKey("status"))
+
+        // new versions; cas, ldap, postfix keep the versions the template set
+        assertEquals([
+                [name: "official/redmine", version: "5.1.4-1"],
+                [name: "official/scm", version: "3.11.0-1"],
+                [name: "official/cas", version: "7.2.0-1"],
+                [name: "official/ldap", version: "2.6.8-3"],
+                [name: "official/postfix", version: "3.10.2-1"],
+        ], merged.spec.blueprint.dogus)
+        // the template replaced the whole ldap config
+        assertEquals([
+                ldap   : [[key: "admin_username", value: "team-ces"]],
+                redmine: [[key: "logging/root", value: "WARN"]],
+        ], merged.spec.blueprint.config.dogus)
+        // fqdn and the password policy were set by the template, mail_address comes from the new blueprint
+        assertEquals([
+                [key: "fqdn", value: "34.1.2.3"],
+                [key: "mail_address", value: "new@ces.invalid"],
+                [key: "password-policy/min_length", value: "1"],
+        ], merged.spec.blueprint.config.global)
+    }
+
+    @Test
+    void expectedDoguVersionsShouldSkipAbsentAndLatestDogus() {
+        Map manifest = [spec: [blueprint: [dogus: [
+                [name: "official/redmine", version: "5.1.4-1"],
+                [name: "official/scm", version: "3.11.0-1", absent: true],
+                [name: "official/jenkins", version: "latest"],
+        ]]]]
+
+        assertEquals(["official/redmine": "5.1.4-1"], MNBlueprintEcoSystem.expectedDoguVersions(manifest))
+    }
+
+    @Test
+    void upgradeShouldFailWithoutVersionsOrBlueprint() {
+        RuntimeException ex = assertThrows(RuntimeException) {
+            new TestableEcoSystem(new ScriptMock()).upgrade([:])
+        }
+        assertTrue(ex.message.contains("requires at least one of"))
+    }
+
+    @Test
+    void upgradeShouldFailForBlueprintWithoutSetup() {
+        RuntimeException ex = assertThrows(RuntimeException) {
+            new TestableEcoSystem(new ScriptMock()).upgrade([blueprint: NEW_BLUEPRINT])
+        }
+        assertTrue(ex.message.contains("needs setup() first"))
+    }
+
+    @Test
+    void upgradeShouldUpgradeCrdsBeforeEcosystemCoreAndWaitForComponents() {
+        ScriptMock scriptMock = new ScriptMock()
+        scriptMock.expectedShRetValueForScript.put(GET_COMPONENTS, componentsJson(["k8s-dogu-operator": "available"]))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+
+        eco.upgrade([versionEcosystemCore: "2.2.0", versionK8SComponentOperatorCrd: "1.11.0", versionK8SBlueprintOperatorCrd: "3.4.0",
+                     upgradeTimeoutMinutes: 20])
+
+        List<String> helm = scriptMock.actualShStringArgs.findAll { it.contains("helm ") && !it.contains("command -v helm") }
+        assertEquals(4, helm.size())
+        // the shell resolves the credentials, they must not be put into the command text
+        assertEquals('printf "%s" "$HELM_REGISTRY_PASSWORD" | helm registry login registry.cloudogu.com --username "$HELM_REGISTRY_USER" --password-stdin', helm[0])
+        String flags = "--namespace ecosystem --reset-then-reuse-values --wait --wait-for-jobs --timeout 20m"
+        assertEquals("helm upgrade k8s-component-operator-crd oci://registry.cloudogu.com/k8s/k8s-component-operator-crd --version 1.11.0 ${flags}".toString(), helm[1])
+        assertEquals("helm upgrade k8s-blueprint-operator-crd oci://registry.cloudogu.com/k8s/k8s-blueprint-operator-crd --version 3.4.0 ${flags}".toString(), helm[2])
+        assertEquals("helm upgrade ecosystem-core oci://registry.cloudogu.com/k8s-itz/ecosystem-core --version 2.2.0 ${flags}".toString(), helm[3])
+        assertTrue(scriptMock.actualShMapArgs.contains(GET_COMPONENTS))
+        assertFalse(scriptMock.actualShMapArgs.contains(GET_BLUEPRINT))
+    }
+
+    /** Dogu list JSON with installed version and health per dogu. */
+    static String dogusJson(Map<String, List<String>> versionAndHealthByName) {
+        String items = versionAndHealthByName.collect { String name, List<String> vh ->
+            """{"spec": {"name": "${name}", "version": "${vh[0]}"}, "status": {"installedVersion": "${vh[0]}", "health": "${vh[1]}"}}"""
+        }.join(", ")
+        return """{"items": [${items}]}"""
+    }
+
+    @Test
+    void upgradeShouldReplaceBlueprintAndWaitUntilDogusAreUpgraded() {
+        ScriptMock scriptMock = new ScriptMock()
+        scriptMock.expectedShRetValueForScript.put(GET_BLUEPRINT, JsonOutput.toJson(CURRENT_CR))
+        scriptMock.expectedShRetValueForScript.put(GET_BLUEPRINT_CONDITIONS, ["True True", "False False", "True True"])
+        scriptMock.expectedShRetValueForScript.put(GET_DOGUS, [
+                dogusJson(["official/redmine": ["5.1.3-4", "available"], "official/cas": ["7.2.0-1", "available"]]),
+                dogusJson(["official/redmine": ["5.1.4-1", "unavailable"], "official/cas": ["7.2.0-1", "available"]]),
+                dogusJson(["official/redmine": ["5.1.4-1", "available"], "official/cas": ["7.2.0-1", "available"]]),
+        ])
+        scriptMock.expectedShRetValueForScript.put(GET_COMPONENTS, componentsJson(["k8s-dogu-operator": "available"]))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.blueprintYaml = OLD_BLUEPRINT
+
+        eco.upgrade([blueprint: NEW_BLUEPRINT])
+
+        Map manifest = scriptMock.yamlFiles.get(".mn-blueprint/blueprint-upgrade.yaml") as Map
+        assertEquals("4711", manifest.metadata.resourceVersion)
+        assertTrue(scriptMock.actualShStringArgs.contains("kubectl replace --namespace=ecosystem -f .mn-blueprint/blueprint-upgrade.yaml"))
+        assertFalse(scriptMock.actualShStringArgs.any { it.contains("helm") })
+        assertEquals(NEW_BLUEPRINT, eco.blueprintYaml)
+        // waited while redmine was at the old version and then unavailable
+        assertEquals(20f, scriptMock.milliSecondsSleeped, 0f)
+        assertTrue(scriptMock.actualEcho.any { it.contains("official/redmine (installed: 5.1.3-4, expected: 5.1.4-1, health: available)") })
+        assertTrue(scriptMock.actualEcho.any { it.contains("official/redmine (installed: 5.1.4-1, expected: 5.1.4-1, health: unavailable)") })
+        assertEquals("Upgrade finished", scriptMock.actualEcho.last())
+    }
+
+    @Test
+    void waitForBlueprintUpgradedShouldFailAfterTimeout() {
+        ScriptMock scriptMock = new ScriptMock()
+        scriptMock.expectedShRetValueForScript.put(GET_BLUEPRINT_CONDITIONS, "True True")
+        scriptMock.expectedShRetValueForScript.put(GET_DOGUS, dogusJson(["official/redmine": ["5.1.3-4", "available"]]))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+
+        RuntimeException ex = assertThrows(RuntimeException) {
+            eco.waitForBlueprintUpgraded(["official/redmine": "5.1.4-1"], 1)
+        }
+
+        assertTrue(ex.message.startsWith("Blueprint upgrade not finished after 1 minutes"))
+        assertTrue(ex.message.contains("official/redmine (installed: 5.1.3-4, expected: 5.1.4-1"))
     }
 
     @Test
