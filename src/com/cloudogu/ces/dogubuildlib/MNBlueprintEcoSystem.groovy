@@ -16,6 +16,8 @@ import groovy.json.JsonSlurperClassic
  * - setup() creates the StorageClass "longhorn-simple" on the GKE test cluster, because the ITZ chart uses it for
  *   monitoring and support-archive volumes. It is backed by GKE persistent disks.
  * - setup() applies ConfigMaps after the ecosystem is installed.
+ * - setup() waits until every component is healthy and fails the build otherwise, because the blueprint's
+ *   EcosystemHealthy condition only covers dogus.
  * - runBlueprintIntegrationTests() runs the Cypress integration tests of every installed dogu that has some.
  *
  * Limits of the Coder template (k8s-ces-cluster), which this class cannot change:
@@ -42,6 +44,8 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * overridden through the Coder template. It is created on the test cluster with the GKE disk provisioner.
      */
     static final String ITZ_STORAGE_CLASS = "longhorn-simple"
+    static final int DEFAULT_COMPONENT_HEALTH_TIMEOUT_MINUTES = 15
+    static final int COMPONENT_HEALTH_POLL_SECONDS = 10
 
     /** Blueprint YAML passed to the Coder template. */
     String blueprintYaml = ""
@@ -65,6 +69,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * Optional config:
      * - configMaps: [name: [key: value]] applied after setup
      * - configMapFiles: list of manifest files in the workspace applied after setup
+     * - componentHealthTimeoutMinutes: how long to wait for all components to be healthy, default 15
      * - everything MultiNodeEcoSystem.setup() accepts
      */
     @Override
@@ -84,6 +89,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
 
         applyItzStorageClass()
         applyConfigMaps(config)
+        waitForComponentsHealthy((config.componentHealthTimeoutMinutes ?: DEFAULT_COMPONENT_HEALTH_TIMEOUT_MINUTES) as int)
     }
 
     /**
@@ -255,6 +261,39 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         script.sh "kubectl apply -f ${file}"
     }
 
+    /**
+     * Waits until every Component CR in the ecosystem namespace has health "available".
+     * Runs after the StorageClass and the ConfigMaps exist, since components waiting for them cannot become healthy
+     * before. Fails the build with the unhealthy components after the timeout.
+     */
+    void waitForComponentsHealthy(int timeoutMinutes) {
+        int attempts = Math.max(1, (int) (timeoutMinutes * 60 / COMPONENT_HEALTH_POLL_SECONDS))
+        List<String> unhealthy = []
+        for (int i = 0; i < attempts; i++) {
+            List<Map> components = getComponents()
+            unhealthy = unhealthyComponents(components)
+            if (!components.isEmpty() && unhealthy.isEmpty()) {
+                script.echo "All ${components.size()} components are healthy"
+                return
+            }
+            String waitingFor = components.isEmpty() ? "no components found yet" : unhealthy.join(', ')
+            script.echo "Components not healthy yet, waiting ${COMPONENT_HEALTH_POLL_SECONDS} seconds: ${waitingFor}"
+            // Jenkins "sleep" step. The Map form is required: with a number, Groovy's built-in sleep(long ms) wins.
+            //noinspection UnnecessaryQualifiedReference,GroovyAssignabilityCheck
+            script.sleep(time: COMPONENT_HEALTH_POLL_SECONDS, unit: 'SECONDS')
+        }
+        String failed = unhealthy.isEmpty() ? "no components found" : unhealthy.join(', ')
+        script.error "Components not healthy after ${timeoutMinutes} minutes: ${failed}"
+    }
+
+    /**
+     * Reads name, health and status of all Component CRs in the ecosystem namespace.
+     */
+    List<Map> getComponents() {
+        String json = script.sh(returnStdout: true, script: "kubectl get components --namespace=${currentConfig.namespace} -o json")
+        return parseComponents(json)
+    }
+
     void applyConfigMaps(config) {
         Map<String, Object> configMaps = (config.configMaps ?: [:]) as Map<String, Object>
         List configMapFiles = config.configMapFiles ?: []
@@ -295,6 +334,28 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
             script.error "The blueprint is not a valid blueprint: 'spec' is missing"
         }
         return yaml
+    }
+
+    @NonCPS
+    static List<Map> parseComponents(String json) {
+        def parsed = new JsonSlurperClassic().parseText(json)
+        List<Map> components = []
+        parsed.items.each { item ->
+            components << [name  : item.metadata?.name as String,
+                           health: (item.status?.health ?: "") as String,
+                           status: (item.status?.status ?: "") as String]
+        }
+        return components.sort { it.name }
+    }
+
+    /**
+     * Returns "name (health: x, status: y)" for every component whose health is not "available".
+     */
+    @NonCPS
+    static List<String> unhealthyComponents(List<Map> components) {
+        return components.findAll { it.health != "available" }.collect {
+            "${it.name} (health: ${it.health ?: 'pending'}, status: ${it.status ?: '-'})".toString()
+        }
     }
 
     @NonCPS

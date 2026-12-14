@@ -152,6 +152,50 @@ spec:
         assertEquals(["kubectl apply -f .mn-blueprint/storageclass-longhorn-simple.yaml"], scriptMock.actualShStringArgs)
     }
 
+    static final String GET_COMPONENTS = "kubectl get components --namespace=ecosystem -o json"
+
+    /** Component list JSON; an empty health means the component is still installing. */
+    static String componentsJson(Map<String, String> healthByName) {
+        String items = healthByName.collect { String name, String health ->
+            String status = health ? """{"health": "${health}", "status": "installed"}""" : '{"status": "installing"}'
+            """{"metadata": {"name": "${name}"}, "status": ${status}}"""
+        }.join(", ")
+        return """{"items": [${items}]}"""
+    }
+
+    @Test
+    void waitForComponentsHealthyShouldReturnOnceAllAreAvailable() {
+        ScriptMock scriptMock = new ScriptMock()
+        scriptMock.expectedShRetValueForScript.put(GET_COMPONENTS, [
+                '{"items": []}',
+                componentsJson(["k8s-loki": "", "k8s-dogu-operator": "available"]),
+                componentsJson(["k8s-loki": "available", "k8s-dogu-operator": "available"]),
+        ])
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+
+        eco.waitForComponentsHealthy(15)
+
+        assertEquals(20f, scriptMock.milliSecondsSleeped, 0f)
+        assertTrue(scriptMock.actualEcho.any { it.contains("no components found yet") })
+        assertTrue(scriptMock.actualEcho.any { it.contains("k8s-loki (health: pending, status: installing)") })
+        assertEquals("All 2 components are healthy", scriptMock.actualEcho.last())
+    }
+
+    @Test
+    void waitForComponentsHealthyShouldFailWithUnhealthyComponentsAfterTimeout() {
+        ScriptMock scriptMock = new ScriptMock()
+        scriptMock.expectedShRetValueForScript.put(GET_COMPONENTS,
+                componentsJson(["k8s-prometheus": "unavailable", "k8s-dogu-operator": "available"]))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+
+        RuntimeException ex = assertThrows(RuntimeException) {
+            eco.waitForComponentsHealthy(1)
+        }
+
+        assertEquals("Components not healthy after 1 minutes: k8s-prometheus (health: unavailable, status: installed)", ex.message)
+        assertEquals(60f, scriptMock.milliSecondsSleeped, 0f)
+    }
+
     @Test
     void applyConfigMapsShouldApplyInlineAndFileConfigMaps() {
         ScriptMock scriptMock = new ScriptMock()
