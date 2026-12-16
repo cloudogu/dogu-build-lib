@@ -70,9 +70,12 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         // The parent constructor already built "test-mn-..." before fields of this class exist,
         // so redeclaring MN_CODER_WORKSPACE here would not change the name: rebuild it instead.
         String workspace = BP_CODER_WORKSPACE_PREFIX + clusterSuffix + CODER_SUFFIX
-        MN_CODER_WORKSPACE = workspace.substring(0, Math.min(32, workspace.length()))
-        coder_workspace = MN_CODER_WORKSPACE
-        MN_CODER_TEMPLATE = BP_CODER_TEMPLATE
+        workspace = workspace.substring(0, Math.min(32, workspace.length()))
+        // Call the setters explicitly: on Jenkins, assigning inherited properties in a constructor writes to the
+        // parent's private backing fields directly and fails with an IllegalAccessError.
+        setMN_CODER_WORKSPACE(workspace)
+        setCoder_workspace(workspace)
+        setMN_CODER_TEMPLATE(BP_CODER_TEMPLATE)
     }
 
     /**
