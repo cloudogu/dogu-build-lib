@@ -180,6 +180,7 @@ If `clustername` is set, setup fails when that workspace does not exist in Coder
 Limits of the Coder template:
 - The template always installs official/cas, official/ldap and official/postfix in version "latest", whatever the blueprint says about them.
 - ConfigMaps can only be applied after ecosystem-core and the blueprint are installed.
+- `enableBackup` is ignored: the ITZ chart always installs Velero, so "Enable Backup" is always set to make the template create its Secret `velero-backup-target`. Backups themselves do not work without a bucket and credentials.
 
 #### runBlueprintIntegrationTests(config = [:])
 
@@ -236,6 +237,7 @@ Good to know:
 - Do not continue the pipeline after catching such an error: the cluster is gone.
 - Collecting logs is best effort and limited to 10 minutes. There are no cluster logs if the cluster was never created, or if the workspace has already been stopped (Coder stops it after 1 hour).
 - Kubernetes Secrets and the specs of blueprint, dogus and components are not archived. Pod logs and descriptions can still contain sensitive values, and everyone with access to the build can read them.
+- Coder cannot delete a workspace while it is still being created. `destroy()` waits up to 30 minutes for that, so do not call it inside a short `timeout`.
 - If the workspace cannot be deleted, the console shows a warning with its name. If the Jenkins agent itself is lost, no cleanup runs. Delete the workspace manually in both cases.
 
 ### Cypress

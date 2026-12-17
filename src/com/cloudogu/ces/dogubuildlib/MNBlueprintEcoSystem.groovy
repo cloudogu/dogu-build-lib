@@ -57,7 +57,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     /** Directory in the Jenkins workspace for the logs of failed Coder workspaces, archived as build artifacts. */
     static final String LOG_DIR = "mn-failure-logs"
     static final int LOG_TIMEOUT_MINUTES = 10
-    static final int ACTIVE_BUILD_TIMEOUT_MINUTES = 10
+    static final int ACTIVE_BUILD_TIMEOUT_MINUTES = 30
     static final String HELM_REGISTRY = "registry.cloudogu.com"
     /** Credentials for registry.cloudogu.com, the same ones MultiNodeEcoSystem uses for docker login. */
     static final String HELM_REGISTRY_CREDENTIALS = "cesmarvin-setup"
@@ -141,7 +141,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
 
     /**
      * Writes the parameter file like MultiNodeEcoSystem, then sets the blueprint in it, switches the ecosystem-core
-     * chart to the ITZ namespace and empties the dogu lists, so all dogus come from the blueprint.
+     * chart to the ITZ namespace, enables backup and empties the dogu lists, so all dogus come from the blueprint.
      */
     @Override
     void createMNParameter(config = [:]) {
@@ -150,6 +150,9 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         def data = script.readYaml(file: MN_PARAMETER_FILE)
         data['Blueprint'] = blueprintYaml
         data['Ecosystem-Core Chart Namespace'] = ITZ_ECOSYSTEM_CORE_CHART_NAMESPACE
+        // The ITZ chart always installs Velero, whatever this flag says. The template only creates the Secret Velero
+        // mounts ("velero-backup-target") if it is set, and without the Secret the Velero pod never starts.
+        data['Enable Backup'] = true
         data['Necessary dogus'] = []
         data['Additional dogus'] = []
         script.writeYaml(file: MN_PARAMETER_FILE, data: data, overwrite: true)
@@ -209,17 +212,17 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
             return
         }
         try {
-            deleteFailedWorkspace()
+            destroy()
         } catch (Throwable deleteError) {
             script.echo "WARNING: Could not delete workspace '${coder_workspace}', delete it manually in Coder: ${deleteError}"
         }
     }
 
     /**
-     * Deletes the workspace, unless it was never created. Coder rejects the deletion while another build of the
-     * workspace is active, e.g. if the Jenkins build was aborted during "coder create", so that is waited for first.
+     * Waits until Coder finished the active build of the workspace, since it rejects the deletion before, e.g. if the
+     * Jenkins build was aborted or timed out during "coder create". Returns false if the workspace does not exist.
      */
-    void deleteFailedWorkspace() {
+    boolean waitUntilDeletable() {
         int attempts = (int) (ACTIVE_BUILD_TIMEOUT_MINUTES * 60 / COMPONENT_HEALTH_POLL_SECONDS)
         for (int i = 0; i < attempts; i++) {
             String status = "unknown"
@@ -231,18 +234,17 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
                 script.echo "Could not read the status of workspace '${coder_workspace}', deleting it anyway: ${statusError}"
             }
             if (status == "missing") {
-                script.echo "Workspace '${coder_workspace}' does not exist, nothing to delete"
-                setMnWorkspaceCreated(false)
-                return
+                return false
             }
             if (!["pending", "running", "canceling"].contains(status)) {
-                break
+                return true
             }
             script.echo "Workspace '${coder_workspace}' still has an active build (${status}), waiting before deleting it"
             //noinspection UnnecessaryQualifiedReference,GroovyAssignabilityCheck
             script.sleep(time: COMPONENT_HEALTH_POLL_SECONDS, unit: 'SECONDS')
         }
-        destroy()
+        script.echo "WARNING: Workspace '${coder_workspace}' still has an active build after ${ACTIVE_BUILD_TIMEOUT_MINUTES} minutes, trying to delete it anyway"
+        return true
     }
 
     /** Status of the latest Coder build of the workspace, "missing" if there is no workspace, or "unknown". */
@@ -271,7 +273,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     }
 
     /**
-     * Deletes the workspace if setup() created it. Does nothing if it is already deleted, or if it is kept because of
+     * Deletes the workspace if setup() created it, after waiting for an active Coder build. Does nothing if it is already deleted, or if it is kept because of
      * keepWorkspaceOnFailure.
      */
     @Override
@@ -280,7 +282,14 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
             script.echo "Workspace '${coder_workspace}' is kept because of keepWorkspaceOnFailure"
             return
         }
-        super.destroy()
+        if (!mnWorkspaceCreated) {
+            return
+        }
+        if (waitUntilDeletable()) {
+            super.destroy()
+        } else {
+            script.echo "Workspace '${coder_workspace}' does not exist, nothing to delete"
+        }
         setMnWorkspaceCreated(false)
     }
 

@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `MNBlueprintEcoSystem`: multinode ecosystem from a fixed blueprint with pinned versions of ecosystem-core and the operator CRDs, ConfigMaps applied after setup, and `runBlueprintIntegrationTests()` to run the integration tests of all installed dogus
 - `MNBlueprintEcoSystem`: if `setup()`, `upgrade()` or `runBlueprintIntegrationTests()` fails, the cluster logs are archived in Jenkins and the Coder workspace is deleted, also if it failed during creation. `cleanupOnFailure { }` does the same for other pipeline steps, `keepWorkspaceOnFailure` keeps the workspace
+- `MNBlueprintEcoSystem`: `destroy()` waits up to 30 minutes for an active Coder build, since Coder rejects the deletion before
+- `MNBlueprintEcoSystem`: "Enable Backup" is always set, so the Coder template creates the Secret `velero-backup-target` that the Velero of the ITZ chart needs
 - `MNBlueprintEcoSystem`: ecosystem-core is installed from the ITZ chart namespace `k8s-itz` (`MultiNodeEcoSystem` keeps `k8s`); the CRDs still come from `k8s`
 
 ### Changed

@@ -118,6 +118,8 @@ spec:
         assertEquals("k8s-itz", data["Ecosystem-Core Chart Namespace"])
         assertEquals("k8s/k8s-component-operator-crd:1.10.0", data["Component-Operator-CRD"])
         assertEquals("k8s/k8s-blueprint-operator-crd:3.3.0", data["Blueprint-Operator-CRD"])
+        // the template only creates the Velero secret if backup is enabled
+        assertEquals(true, (scriptMock.yamlFiles.get(eco.MN_PARAMETER_FILE) as Map)['Enable Backup'])
     }
 
     @Test
@@ -735,6 +737,33 @@ spec:
         scriptMock.failOn.clear()
         eco.destroy()
         assertEquals(2, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void destroyShouldWaitForActiveCoderBuild() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.setMnWorkspaceCreated(true)
+        scriptMock.expectedShRetValueForScript.put(workspaceRequest(eco),
+                [workspaceResponse("running"), workspaceResponse("running"), workspaceResponse("succeeded")])
+
+        eco.destroy()
+
+        assertEquals(20f, scriptMock.milliSecondsSleeped, 0f)
+        assertEquals(1, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void destroyShouldTryToDeleteIfCoderBuildNeverFinishes() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.setMnWorkspaceCreated(true)
+        scriptMock.expectedShRetValueForScript.put(workspaceRequest(eco), workspaceResponse("running"))
+
+        eco.destroy()
+
+        assertEquals(1800f, scriptMock.milliSecondsSleeped, 0f)
+        assertEquals(1, scriptMock.count(DELETE))
     }
 
     @Test
