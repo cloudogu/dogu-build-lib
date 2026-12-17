@@ -94,6 +94,9 @@ class MultiNodeEcoSystem extends EcoSystem {
                     if (setupStatus == "True True") {
                         break
                     }
+                } catch (InterruptedException interrupted) {
+                    // Build abort or pipeline timeout (FlowInterruptedException): stop waiting, see waitForDogu()
+                    throw interrupted
                 } catch (Exception ignored) {
                     // this is okay
                 }

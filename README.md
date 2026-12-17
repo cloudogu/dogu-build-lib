@@ -168,6 +168,7 @@ Everything `MultiNodeEcoSystem.setup()` accepts, plus the options below. All dog
 - versionK8SBlueprintOperatorCrd   # (required)
 - configMaps                       # [name: [key: value]], applied after setup (optional)
 - configMapFiles                   # list of manifest files, applied after setup (optional)
+- keepWorkspaceOnFailure           # true keeps the Coder workspace if something fails, default false (optional)
 
 The ecosystem-core chart is taken from the ITZ chart namespace `k8s-itz` (`MultiNodeEcoSystem` keeps using `k8s`),
 so `versionEcosystemCore` must be a version of the chart in `k8s-itz` (it pulls in the regular ecosystem-core chart as a dependency), and the blueprint should be the ITZ blueprint.
@@ -191,6 +192,51 @@ the build fails at the end if at least one failed, and a summary lists passed, s
 - gitCredentialsId  # credentials for all repos without their own credentialsId
 - excludeDogus      # dogus not to test, e.g. the dogu built in this pipeline
 - cypressConfig     # config for every cypress run, e.g. [timeoutInMinutes: 30]
+
+#### Logs and cleanup on failure
+
+If `setup()`, `upgrade()` or `runBlueprintIntegrationTests()` fails or the build is aborted, `MNBlueprintEcoSystem`
+
+1. prints the state of the cluster and archives the logs as build artifacts,
+2. deletes the Coder workspace,
+3. rethrows the original error, so the build fails with the real reason.
+
+Integration tests are run for all dogus first; the workspace is only deleted afterwards.
+
+Other steps, such as `build()`, `verify()` or your own `sh` steps, are only covered inside `cleanupOnFailure`.
+Successful builds still need `destroy()`:
+
+```groovy
+try {
+    ecoSystem.cleanupOnFailure {
+        ecoSystem.setup([...])
+        ecoSystem.upgrade([...])
+        ecoSystem.runBlueprintIntegrationTests()
+        sh "my own checks"
+    }
+} finally {
+    ecoSystem.destroy() // deletes the workspace of a successful build, does nothing if it is already deleted
+}
+```
+
+The artifacts are in `mn-failure-logs/<workspace>/`:
+
+| File | Content |
+|---|---|
+| `coder-workspace.log` | Status of the Coder workspace |
+| `cluster-summary.log` | Blueprint conditions, dogus, components, pods and latest warning events (also printed in the console) |
+| `cluster-details.log` | Nodes, PVCs, conditions, all events, descriptions and logs of pods that are not ready or restarted, operator logs |
+| `helm.log` | Helm releases and their history, only if helm is installed on the Jenkins agent, e.g. by `upgrade()` |
+
+`collectLogs()` can also be called directly to archive the same files without deleting anything.
+
+Good to know:
+- Reused workspaces (`clustername`) are never deleted, only their logs are archived.
+- With `keepWorkspaceOnFailure: true`, a failed workspace is kept, and `destroy()` does not delete it either. Delete it manually in Coder.
+- Do not continue the pipeline after catching such an error: the cluster is gone.
+- Collecting logs is best effort and limited to 10 minutes. There are no cluster logs if the cluster was never created, or if the workspace has already been stopped (Coder stops it after 1 hour).
+- Kubernetes Secrets and the specs of blueprint, dogus and components are not archived. Pod logs and descriptions can still contain sensitive values, and everyone with access to the build can read them.
+- If the workspace cannot be deleted, the console shows a warning with its name. If the Jenkins agent itself is lost, no cleanup runs. Delete the workspace manually in both cases.
 
 ### Cypress
 

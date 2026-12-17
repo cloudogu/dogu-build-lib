@@ -23,6 +23,8 @@ import groovy.json.JsonSlurperClassic
  *   EcosystemHealthy condition only covers dogus.
  * - runBlueprintIntegrationTests() runs the Cypress integration tests of every installed dogu that has some.
  * - upgrade() upgrades the operator CRDs, ecosystem-core and the blueprint of the running ecosystem.
+ * - If setup(), upgrade() or runBlueprintIntegrationTests() fails, the logs of the workspace are archived and the
+ *   workspace is deleted. cleanupOnFailure() does the same for any other pipeline steps.
  *
  * Limits of the Coder template (k8s-ces-cluster), which this class cannot change:
  * - With a blueprint, the template ignores "Necessary dogus" and "Additional dogus", so additionalDogus has no effect.
@@ -52,6 +54,10 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     static final int DEFAULT_COMPONENT_HEALTH_TIMEOUT_MINUTES = 15
     static final int COMPONENT_HEALTH_POLL_SECONDS = 10
     static final int DEFAULT_UPGRADE_TIMEOUT_MINUTES = 30
+    /** Directory in the Jenkins workspace for the logs of failed Coder workspaces, archived as build artifacts. */
+    static final String LOG_DIR = "mn-failure-logs"
+    static final int LOG_TIMEOUT_MINUTES = 10
+    static final int ACTIVE_BUILD_TIMEOUT_MINUTES = 10
     static final String HELM_REGISTRY = "registry.cloudogu.com"
     /** Credentials for registry.cloudogu.com, the same ones MultiNodeEcoSystem uses for docker login. */
     static final String HELM_REGISTRY_CREDENTIALS = "cesmarvin-setup"
@@ -64,6 +70,15 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
 
     /** Blueprint YAML passed to the Coder template. */
     String blueprintYaml = ""
+
+    /** Keeps the workspace if something fails, to debug it. Set by setup(). */
+    boolean keepWorkspaceOnFailure = false
+    /** True if setup() uses an existing workspace (clustername), which is never deleted. */
+    boolean workspaceReused = false
+    /** True once a failed workspace is kept because of keepWorkspaceOnFailure. */
+    boolean workspaceKept = false
+    /** Last error handled by handleFailure(), so nested cleanupOnFailure() calls handle it only once. */
+    Throwable handledError
 
     MNBlueprintEcoSystem(Object script, String gcloudCredentials, String coderCredentials, String clusterSuffix = "") {
         super(script, gcloudCredentials, coderCredentials, clusterSuffix)
@@ -89,10 +104,21 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * - configMaps: [name: [key: value]] applied after setup
      * - configMapFiles: list of manifest files in the workspace applied after setup
      * - componentHealthTimeoutMinutes: how long to wait for all components to be healthy, default 15
+     * - keepWorkspaceOnFailure: do not delete the workspace if something fails, default false
      * - everything MultiNodeEcoSystem.setup() accepts
+     *
+     * If it fails, the logs are archived and the workspace is deleted, see cleanupOnFailure().
      */
     @Override
     void setup(config = [:]) {
+        cleanupOnFailure("setup") {
+            setupFromBlueprint(config)
+        }
+    }
+
+    /** Does the work of setup(). Separate method, because super.setup() cannot be called in a closure on Jenkins. */
+    void setupFromBlueprint(config) {
+        keepWorkspaceOnFailure = config.keepWorkspaceOnFailure ? true : false
         validateSetupConfig(config)
         blueprintYaml = readBlueprint(config)
 
@@ -102,6 +128,8 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         if (config.clustername) {
             script.echo "WARNING: Reusing workspace '${config.clustername}'. The blueprint and versions are not applied to an existing workspace."
             ensureWorkspaceExists(config.clustername as String)
+            setCoder_workspace(config.clustername as String)
+            workspaceReused = true
         }
 
         super.setup(config)
@@ -126,6 +154,235 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         data['Additional dogus'] = []
         script.writeYaml(file: MN_PARAMETER_FILE, data: data, overwrite: true)
         script.echo "Blueprint set in ${MN_PARAMETER_FILE}, dogus are taken from the blueprint only"
+
+        if (!config.clustername) {
+            // MultiNodeEcoSystem.setup() runs "coder create" right after this, but only sets the flag once the blueprint
+            // is healthy. Set it now, so a workspace that fails before that is deleted too.
+            setMnWorkspaceCreated(true)
+        }
+    }
+
+    /**
+     * Runs the body. If it fails or the build is aborted, archives the logs of the workspace, deletes the workspace
+     * and rethrows the original error.
+     *
+     * setup(), upgrade() and runBlueprintIntegrationTests() already do this on their own. Use it in the pipeline for
+     * everything else, e.g. build(), verify() or own steps. Nested calls handle the same error only once.
+     * The workspace of a successful build is not deleted, that is still up to destroy().
+     */
+    void cleanupOnFailure(String phase = "pipeline", Closure body) {
+        try {
+            body.call()
+        } catch (Throwable error) {
+            handleFailure(phase, error)
+            throw error
+        }
+    }
+
+    /**
+     * Collects the logs and deletes the workspace. Never throws, so the original error stays the reason of the failure.
+     * Reused workspaces (clustername) are never deleted, new ones are kept with keepWorkspaceOnFailure.
+     */
+    void handleFailure(String phase, Throwable error) {
+        if (error.is(handledError)) {
+            return
+        }
+        handledError = error
+        if (!mnWorkspaceCreated && !workspaceReused) {
+            return // failed before there was a workspace, or it is already deleted
+        }
+
+        script.echo "'${phase}' failed for Coder workspace '${coder_workspace}': ${error}"
+        try {
+            collectLogs()
+        } catch (Throwable logError) {
+            script.echo "WARNING: Could not collect all logs of workspace '${coder_workspace}': ${logError}"
+        }
+
+        if (workspaceReused) {
+            script.echo "Workspace '${coder_workspace}' was not created by this build and is not deleted"
+            return
+        }
+        if (keepWorkspaceOnFailure) {
+            workspaceKept = true
+            script.echo "Keeping workspace '${coder_workspace}' because of keepWorkspaceOnFailure. Delete it manually in Coder."
+            return
+        }
+        try {
+            deleteFailedWorkspace()
+        } catch (Throwable deleteError) {
+            script.echo "WARNING: Could not delete workspace '${coder_workspace}', delete it manually in Coder: ${deleteError}"
+        }
+    }
+
+    /**
+     * Deletes the workspace, unless it was never created. Coder rejects the deletion while another build of the
+     * workspace is active, e.g. if the Jenkins build was aborted during "coder create", so that is waited for first.
+     */
+    void deleteFailedWorkspace() {
+        int attempts = (int) (ACTIVE_BUILD_TIMEOUT_MINUTES * 60 / COMPONENT_HEALTH_POLL_SECONDS)
+        for (int i = 0; i < attempts; i++) {
+            String status = "unknown"
+            try {
+                status = workspaceBuildStatus()
+            } catch (InterruptedException interrupted) {
+                throw interrupted
+            } catch (Exception statusError) {
+                script.echo "Could not read the status of workspace '${coder_workspace}', deleting it anyway: ${statusError}"
+            }
+            if (status == "missing") {
+                script.echo "Workspace '${coder_workspace}' does not exist, nothing to delete"
+                setMnWorkspaceCreated(false)
+                return
+            }
+            if (!["pending", "running", "canceling"].contains(status)) {
+                break
+            }
+            script.echo "Workspace '${coder_workspace}' still has an active build (${status}), waiting before deleting it"
+            //noinspection UnnecessaryQualifiedReference,GroovyAssignabilityCheck
+            script.sleep(time: COMPONENT_HEALTH_POLL_SECONDS, unit: 'SECONDS')
+        }
+        destroy()
+    }
+
+    /** Status of the latest Coder build of the workspace, "missing" if there is no workspace, or "unknown". */
+    String workspaceBuildStatus() {
+        String response = ""
+        script.withCredentials([script.string(credentialsId: "${this.coderCredentials}", variable: 'token')]) {
+            // Single quotes for the token part: the shell resolves $token, so it never ends up in the command text
+            response = script.sh(returnStdout: true,
+                    script: 'curl -s -w "\\n%{http_code}" -H "Coder-Session-Token: $token" ' +
+                            "'${CODER_URL}/api/v2/users/${CODER_WORKSPACE_OWNER}/workspace/${coder_workspace}'")
+        }
+        return parseWorkspaceBuildStatus(response)
+    }
+
+    @NonCPS
+    static String parseWorkspaceBuildStatus(String response) {
+        String text = (response ?: "").trim()
+        if (text.endsWith("404")) {
+            return "missing"
+        }
+        if (!text.endsWith("200")) {
+            return "unknown"
+        }
+        def workspace = new JsonSlurperClassic().parseText(text.substring(0, text.length() - 3))
+        return (workspace.latest_build?.job?.status ?: "unknown") as String
+    }
+
+    /**
+     * Deletes the workspace if setup() created it. Does nothing if it is already deleted, or if it is kept because of
+     * keepWorkspaceOnFailure.
+     */
+    @Override
+    void destroy() {
+        if (workspaceKept) {
+            script.echo "Workspace '${coder_workspace}' is kept because of keepWorkspaceOnFailure"
+            return
+        }
+        super.destroy()
+        setMnWorkspaceCreated(false)
+    }
+
+    /**
+     * Prints the state of the cluster and archives it together with details and pod logs below LOG_DIR.
+     *
+     * Everything is read through "coder ssh", so it also works if setup() failed before kubectl was connected.
+     * Best effort: commands that fail or hang are skipped. Secrets and the specs of blueprint, dogus and components are
+     * left out, since they can contain credentials.
+     */
+    @Override
+    void collectLogs() {
+        String dir = "${LOG_DIR}/${coder_workspace}"
+        try {
+            script.timeout(time: LOG_TIMEOUT_MINUTES, unit: 'MINUTES') {
+                script.sh "rm -rf '${dir}'"
+                script.sh "mkdir -p '${dir}' && timeout 30 coder ls --search '${CODER_WORKSPACE_OWNER}/${coder_workspace}' > '${dir}/coder-workspace.log' 2>&1 || true"
+                runInWorkspace(clusterSummaryScript(), "${dir}/cluster-summary", 120)
+                script.sh "cat '${dir}/cluster-summary.log' || true"
+                runInWorkspace(clusterDetailsScript(), "${dir}/cluster-details", 300)
+                script.sh helmStateCommand("${dir}/helm.log")
+            }
+        } finally {
+            // also after a timeout, to keep what was collected until then
+            script.archiveArtifacts artifacts: "${dir}/*.log", allowEmptyArchive: true
+        }
+    }
+
+    /** Runs a bash script in the workspace and writes its output to <basePath>.log. Never fails. */
+    void runInWorkspace(String content, String basePath, int timeoutSeconds) {
+        script.writeFile(encoding: 'UTF-8', file: "${basePath}.sh".toString(), text: content)
+        // base64 avoids quoting the script for two shells. A stopped workspace must not be started just for its logs.
+        script.sh """
+            set +x
+            CODER_SSH_DISABLE_AUTOSTART=true timeout ${timeoutSeconds} coder ssh ${coder_workspace} \\
+              "echo \$(base64 -w0 '${basePath}.sh') | base64 -d | bash" > '${basePath}.log' 2>&1 \\
+              || echo "Command failed or timed out after ${timeoutSeconds} seconds" >> '${basePath}.log'
+        """
+    }
+
+    String clusterSummaryScript() {
+        return "NS='${currentConfig.namespace}'\nBLUEPRINT='${ecosystem_blueprint}'\n" + '''
+echo "=== Blueprint conditions"
+kubectl get blueprint "$BLUEPRINT" -n "$NS" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\\n"}{end}'
+echo "=== Dogus"
+kubectl get dogus -n "$NS" -o wide
+echo "=== Components"
+kubectl get components -n "$NS" -o wide
+echo "=== Pods"
+kubectl get pods -n "$NS" -o wide
+echo "=== Warning events (latest 50)"
+kubectl get events -n "$NS" --field-selector type=Warning --sort-by=.lastTimestamp | tail -n 50
+exit 0
+'''
+    }
+
+    /** Describes and logs pods that are not ready or restarted, plus the logs of all operators. */
+    String clusterDetailsScript() {
+        return "NS='${currentConfig.namespace}'\n" + '''
+echo "=== Nodes"
+kubectl get nodes -o wide
+echo "=== PVCs"
+kubectl describe pvc -n "$NS"
+echo "=== Dogu conditions"
+kubectl get dogus -n "$NS" -o jsonpath='{range .items[*]}{.metadata.name}{"\\n"}{range .status.conditions[*]}  {.type}={.status} {.reason}: {.message}{"\\n"}{end}{end}'
+echo "=== Component conditions"
+kubectl get components -n "$NS" -o jsonpath='{range .items[*]}{.metadata.name}{"\\n"}{range .status.conditions[*]}  {.type}={.status} {.reason}: {.message}{"\\n"}{end}{end}'
+echo "=== Events"
+kubectl get events -n "$NS" --sort-by=.lastTimestamp
+
+PODS=$(kubectl get pods -n "$NS" --no-headers)
+UNHEALTHY=$(echo "$PODS" | awk '{split($2, r, "/")} NF && $3 != "Completed" && (r[1] != r[2] || $3 != "Running" || $4 > 0) {print $1}')
+OPERATORS=$(echo "$PODS" | awk '$1 ~ /operator/ {print $1}')
+for pod in $UNHEALTHY; do
+  echo "=== Describe pod $pod"
+  kubectl describe pod "$pod" -n "$NS"
+  echo "=== Previous logs of pod $pod"
+  kubectl logs "$pod" -n "$NS" --all-containers --prefix --previous --tail=200
+done
+for pod in $(printf '%s\\n' $UNHEALTHY $OPERATORS | sort -u); do
+  echo "=== Logs of pod $pod"
+  kubectl logs "$pod" -n "$NS" --all-containers --prefix --tail=500
+done
+exit 0
+'''
+    }
+
+    /** Helm runs on the Jenkins agent and is only there after upgrade() installed it. */
+    String helmStateCommand(String file) {
+        String namespace = currentConfig.namespace
+        return """
+            set +x
+            if command -v helm >/dev/null; then
+              {
+                timeout 30 helm list --all --namespace ${namespace}
+                for release in ${COMPONENT_OPERATOR_CRD_RELEASE} ${BLUEPRINT_OPERATOR_CRD_RELEASE} ${ECOSYSTEM_CORE_RELEASE}; do
+                  echo "=== History of \$release"
+                  timeout 30 helm history "\$release" --namespace ${namespace} || true
+                done
+              } > '${file}' 2>&1 || true
+            fi
+        """
     }
 
     /**
@@ -141,8 +398,17 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * - gitCredentialsId: credentials for all repos without their own credentialsId
      * - excludeDogus: full dogu names not to test, e.g. the dogu built in this pipeline
      * - cypressConfig: config passed to every runCypressIntegrationTests() call, e.g. [timeoutInMinutes: 30]
+     *
+     * If it fails, the logs are archived and the workspace is deleted, but only after all dogus are tested.
      */
     void runBlueprintIntegrationTests(config = [:]) {
+        cleanupOnFailure("integration tests") {
+            testInstalledDogus(config)
+        }
+    }
+
+    /** Does the work of runBlueprintIntegrationTests(). */
+    void testInstalledDogus(config) {
         Map doguRepos = config.doguRepos ?: [:]
         List excludeDogus = config.excludeDogus ?: []
         Map cypressConfig = config.cypressConfig ?: [:]
@@ -269,8 +535,17 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      *
      * The charts are upgraded with helm on the Jenkins agent, keeping the values the Coder template installed them
      * with (--reset-then-reuse-values: new chart defaults plus the previous values).
+     *
+     * If it fails, the logs are archived and the workspace is deleted, see cleanupOnFailure().
      */
     void upgrade(config = [:]) {
+        cleanupOnFailure("upgrade") {
+            upgradeEcosystem(config)
+        }
+    }
+
+    /** Does the work of upgrade(). */
+    void upgradeEcosystem(config) {
         List<String> chartKeys = ["versionK8SComponentOperatorCrd", "versionK8SBlueprintOperatorCrd", "versionEcosystemCore"]
         boolean chartsChange = false
         for (int i = 0; i < chartKeys.size(); i++) {

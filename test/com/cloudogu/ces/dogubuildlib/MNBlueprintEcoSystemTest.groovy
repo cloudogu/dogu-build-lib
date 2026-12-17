@@ -550,4 +550,215 @@ spec:
         assertNull(MNBlueprintEcoSystem.cypressVersion('{"devDependencies": {"cypress": ">=13 <14"}}'))
         assertNull(MNBlueprintEcoSystem.cypressVersion('{"devDependencies": {}}'))
     }
+
+    /** Fails every sh command containing a key of failOn. */
+    static class FailingScriptMock extends ScriptMock {
+        Map<String, Throwable> failOn = [:]
+        List<String> archived = []
+
+        FailingScriptMock() {
+            env.token = "secret"
+            expectedDefaultShRetValue = "True True"
+        }
+
+        @Override
+        String sh(String args) {
+            String result = super.sh(args)
+            failIfExpected(args)
+            return result
+        }
+
+        @Override
+        String sh(Map<String, Object> args) {
+            String result = super.sh(args)
+            failIfExpected(args.script.toString())
+            return result
+        }
+
+        void failIfExpected(String command) {
+            Throwable error = failOn.find { command.contains(it.key) }?.value
+            if (error != null) {
+                throw error
+            }
+        }
+
+        @Override
+        def archiveArtifacts(Map<String, Object> args) {
+            archived.add(args.artifacts.toString())
+        }
+
+        int count(String part) {
+            return allActualArgs.count { it.contains(part) } as int
+        }
+    }
+
+    /** Runs the real setup() without asking Coder for the template parameters. */
+    static class OfflineEcoSystem extends MNBlueprintEcoSystem {
+        OfflineEcoSystem(Object script) {
+            super(script, "gcloudCreds", "coderCreds")
+        }
+
+        @Override
+        def getRichParameters(String baseUrl, String orgId, String templateName) {
+            return [[name: "Disabled components", default_value: '[]']]
+        }
+    }
+
+    static final String DELETE = "coder delete --yes"
+    static final Map SETUP = [blueprint: BLUEPRINT] + VERSIONS
+
+    static String workspaceRequest(MNBlueprintEcoSystem eco) {
+        return 'curl -s -w "\\n%{http_code}" -H "Coder-Session-Token: $token" ' +
+                "'https://coder.cloudogu.com/api/v2/users/team-ces/workspace/${eco.coder_workspace}'"
+    }
+
+    static String workspaceResponse(String jobStatus) {
+        return """{"latest_build": {"job": {"status": "${jobStatus}"}}}\n200"""
+    }
+
+    @Test
+    void failedCreateShouldCollectLogsDeleteWorkspaceOnceAndRethrow() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        RuntimeException error = new RuntimeException("create failed")
+        scriptMock.failOn.put("coder create", error)
+        MNBlueprintEcoSystem eco = new OfflineEcoSystem(scriptMock)
+        // an active build has to finish before the workspace can be deleted
+        scriptMock.expectedShRetValueForScript.put(workspaceRequest(eco), [workspaceResponse("running"), workspaceResponse("failed")])
+
+        Throwable thrown = assertThrows(RuntimeException) {
+            eco.cleanupOnFailure { eco.setup(SETUP) }
+        }
+        eco.destroy()
+
+        assertSame(error, thrown)
+        assertEquals(1, scriptMock.count(DELETE))
+        assertEquals(["mn-failure-logs/${eco.coder_workspace}/*.log".toString()], scriptMock.archived)
+        assertEquals(10f, scriptMock.milliSecondsSleeped, 0f)
+        assertTrue(scriptMock.allActualArgs.findIndexOf { it.contains("base64 -d | bash") } <
+                scriptMock.allActualArgs.findIndexOf { it.contains(DELETE) })
+    }
+
+    @Test
+    void failedCreateShouldNotDeleteWorkspaceThatDoesNotExist() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put("coder create", new RuntimeException("create failed"))
+        MNBlueprintEcoSystem eco = new OfflineEcoSystem(scriptMock)
+        scriptMock.expectedShRetValueForScript.put(workspaceRequest(eco), '{"message": "not found"}\n404')
+
+        assertThrows(RuntimeException) { eco.setup(SETUP) }
+        eco.destroy()
+
+        assertEquals(0, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void setupFailingBeforeCreationShouldNotCleanUp() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put("make install-yq", new RuntimeException("no yq"))
+
+        assertThrows(RuntimeException) { new OfflineEcoSystem(scriptMock).setup(SETUP) }
+
+        assertEquals(0, scriptMock.count(DELETE))
+        assertTrue(scriptMock.archived.isEmpty())
+    }
+
+    @Test
+    void abortWhileWaitingForBlueprintShouldStopAndCleanUp() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put("kubectl get blueprint", new InterruptedException("aborted"))
+
+        assertThrows(InterruptedException) { new OfflineEcoSystem(scriptMock).setup(SETUP) }
+
+        assertEquals(0f, scriptMock.milliSecondsSleeped, 0f)
+        assertEquals(1, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void reusedWorkspaceShouldOnlyGetItsLogsCollected() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put("docker login", new RuntimeException("login failed"))
+        MNBlueprintEcoSystem eco = new OfflineEcoSystem(scriptMock) {
+            @Override
+            void ensureWorkspaceExists(String workspace) {}
+        }
+
+        assertThrows(RuntimeException) { eco.setup(SETUP + [clustername: "my-ws"]) }
+        eco.destroy()
+
+        assertEquals(["mn-failure-logs/my-ws/*.log"], scriptMock.archived)
+        assertEquals(0, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void keepWorkspaceOnFailureShouldAlsoPreventDestroy() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put("coder create", new RuntimeException("create failed"))
+        MNBlueprintEcoSystem eco = new OfflineEcoSystem(scriptMock)
+
+        assertThrows(RuntimeException) { eco.setup(SETUP + [keepWorkspaceOnFailure: true]) }
+        eco.destroy()
+
+        assertEquals(1, scriptMock.archived.size())
+        assertEquals(0, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void failedUpgradeShouldCleanUpEvenIfLogsAndStatusCannotBeRead() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        RuntimeException error = new RuntimeException("upgrade failed")
+        scriptMock.failOn.put("helm upgrade", error)
+        scriptMock.failOn.put("base64 -d", new RuntimeException("no logs"))
+        scriptMock.failOn.put("/api/v2/users/", new RuntimeException("no status"))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.setMnWorkspaceCreated(true)
+
+        Throwable thrown = assertThrows(RuntimeException) { eco.upgrade([versionEcosystemCore: "2.2.0"]) }
+
+        assertSame(error, thrown)
+        assertEquals(1, scriptMock.archived.size())
+        assertEquals(1, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void failedDeletionShouldKeepOriginalErrorAndLetDestroyRetry() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put(DELETE, new RuntimeException("delete failed"))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.setMnWorkspaceCreated(true)
+
+        RuntimeException ex = assertThrows(RuntimeException) {
+            eco.cleanupOnFailure { throw new RuntimeException("own step failed") }
+        }
+        assertEquals("own step failed", ex.message)
+        assertTrue(scriptMock.actualEcho.any { it.contains("delete it manually") })
+
+        scriptMock.failOn.clear()
+        eco.destroy()
+        assertEquals(2, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void cleanupOnFailureShouldNotDeleteWorkspaceOnSuccess() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.setMnWorkspaceCreated(true)
+
+        eco.cleanupOnFailure { scriptMock.sh("true") }
+
+        assertEquals(["true"], scriptMock.allActualArgs)
+        eco.destroy()
+        assertEquals(1, scriptMock.count(DELETE))
+    }
+
+    @Test
+    void logScriptsShouldBeValidShell() {
+        TestableEcoSystem eco = new TestableEcoSystem(new ScriptMock())
+
+        [eco.clusterSummaryScript(), eco.clusterDetailsScript(), eco.helmStateCommand("helm.log")].each { String content ->
+            Process process = ["bash", "-n", "-c", content].execute()
+            String errors = process.err.text
+            assertEquals(errors, 0, process.waitFor())
+        }
+        assertFalse((eco.clusterSummaryScript() + eco.clusterDetailsScript()).contains("secret"))
+    }
 }
