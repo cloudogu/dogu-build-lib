@@ -188,7 +188,8 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * Reused workspaces (clustername) are never deleted, new ones are kept with keepWorkspaceOnFailure.
      */
     void handleFailure(String phase, Throwable error) {
-        if (error.is(handledError)) {
+        // "==" instead of "is()": the Jenkins sandbox rejects is(). Throwable does not override equals(), so it still compares identity.
+        if (error == handledError) {
             return
         }
         handledError = error
