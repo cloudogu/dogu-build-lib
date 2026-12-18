@@ -20,6 +20,8 @@ import groovy.json.JsonSlurperClassic
  *   monitoring and support-archive volumes. It is backed by GKE persistent disks.
  * - setup() applies ConfigMaps after the ecosystem is installed.
  * - setup() can disable components of ecosystem-core (disabledComponents), e.g. ones that cannot run on the test cluster.
+ *   The Coder template cannot do it for the ITZ chart (see removeDisabledComponents()), so setup() removes them after the
+ *   installation and upgrade() keeps them disabled.
  * - setup() waits until every component is healthy and fails the build otherwise, because the blueprint's
  *   EcosystemHealthy condition only covers dogus.
  * - runBlueprintIntegrationTests() runs the Cypress integration tests of every installed dogu that has some.
@@ -84,6 +86,11 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
 
     /** Keeps the workspace if something fails, to debug it. Set by setup(). */
     boolean keepWorkspaceOnFailure = false
+    /**
+     * Names of the components of setup config disabledComponents, without helm namespace. setup() removes them,
+     * waitForComponentsHealthy() ignores them and upgrade() keeps them disabled. Set by setup().
+     */
+    List<String> removedComponents = []
     /** True if setup() uses an existing workspace (clustername), which is never deleted. */
     boolean workspaceReused = false
     /** True once a failed workspace is kept because of keepWorkspaceOnFailure. */
@@ -123,7 +130,8 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * - configMapFiles: list of manifest files in the workspace applied after setup
      * - componentHealthTimeoutMinutes: how long to wait for all components to be healthy, default 15
      * - disabledComponents: components of ecosystem-core not to install, as "<helm namespace>/<name>",
-     *   e.g. ["k8s/k8s-jenkins-agent-integration"]. Added to the "Disabled components" of the Coder template.
+     *   e.g. ["k8s/k8s-jenkins-agent-integration"]. Added to the "Disabled components" of the Coder template, and
+     *   removed after the installation, see removeDisabledComponents().
      * - keepWorkspaceOnFailure: do not delete the workspace if something fails, default false
      * - everything MultiNodeEcoSystem.setup() accepts
      *
@@ -141,6 +149,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         keepWorkspaceOnFailure = config.keepWorkspaceOnFailure ? true : false
         beginStep("validate the setup config")
         validateSetupConfig(config)
+        removedComponents = componentNames(config.disabledComponents as List)
         blueprintYaml = readBlueprint(config)
 
         if (config.additionalDogus) {
@@ -163,6 +172,10 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         applyItzStorageClass()
         beginStep("apply the ConfigMaps")
         applyConfigMaps(config)
+        if (!removedComponents.isEmpty()) {
+            beginStep("remove the disabled components ${removedComponents.join(', ')}")
+            removeDisabledComponents()
+        }
         beginStep("wait until all ecosystem-core components are healthy")
         waitForComponentsHealthy((config.componentHealthTimeoutMinutes ?: DEFAULT_COMPONENT_HEALTH_TIMEOUT_MINUTES) as int)
         currentStep = ""
@@ -199,6 +212,47 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
             // is healthy. Set it now, so a workspace that fails before that is deleted too.
             setMnWorkspaceCreated(true)
         }
+    }
+
+    /**
+     * Deletes the Component CRs of removedComponents, so the component operator uninstalls them.
+     *
+     * The Coder template passes "Disabled components" to the ces-module of k8s-ecosystem, which writes them to the top
+     * level of the ecosystem-core values ("components:"). The ITZ chart wraps the ecosystem-core chart, which only gets
+     * values below "ecosystem-core:", so it installs them anyway. The ces-module has no option for other values.
+     * Helm only creates the CRs again on the next "helm upgrade", which upgrade() runs with them disabled.
+     * Does not wait for the deletion: waitForComponentsHealthy() ignores them.
+     */
+    void removeDisabledComponents() {
+        for (int i = 0; i < removedComponents.size(); i++) {
+            script.sh "kubectl delete component ${removedComponents[i]} --namespace=${currentConfig.namespace} --ignore-not-found --wait=false"
+        }
+    }
+
+    /**
+     * The names of the components, without helm namespace: "k8s/k8s-jenkins-agent-integration" becomes
+     * "k8s-jenkins-agent-integration". Fails on names that are not valid Kubernetes names, since they end up in shell
+     * commands.
+     */
+    @NonCPS
+    static List<String> componentNames(List components) {
+        List<String> names = []
+        for (def component : (components ?: [])) {
+            String name = (component as String).tokenize('/').last()
+            if (!(name ==~ /[a-z0-9]([a-z0-9-]*[a-z0-9])?/)) {
+                throw new IllegalArgumentException("Invalid component in disabledComponents: '${component}'".toString())
+            }
+            if (!names.contains(name)) {
+                names << name
+            }
+        }
+        return names
+    }
+
+    /** helm arguments that keep the components disabled in the ecosystem-core chart wrapped by the ITZ chart. */
+    @NonCPS
+    static String disabledComponentArgs(List<String> names) {
+        return (names ?: []).collect { " --set ecosystem-core.components.${it}.disabled=true" }.join("")
     }
 
     /**
@@ -703,7 +757,8 @@ exit 0
      * - upgradeTimeoutMinutes: how long to wait for each step, default 30
      *
      * The charts are upgraded with helm on the Jenkins agent, keeping the values the Coder template installed them
-     * with (--reset-then-reuse-values: new chart defaults plus the previous values).
+     * with (--reset-then-reuse-values: new chart defaults plus the previous values). The components setup() removed
+     * stay disabled, see removeDisabledComponents().
      *
      * If it fails, the logs are archived and the workspace is deleted, see cleanupOnFailure().
      */
@@ -744,8 +799,9 @@ exit 0
                         config.versionK8SBlueprintOperatorCrd as String, timeoutMinutes)
             }
             if (config.versionEcosystemCore) {
+                // keep the components removed by setup() disabled, otherwise helm installs them again
                 helmUpgrade(ECOSYSTEM_CORE_RELEASE, ITZ_ECOSYSTEM_CORE_CHART_NAMESPACE, "ecosystem-core",
-                        config.versionEcosystemCore as String, timeoutMinutes)
+                        config.versionEcosystemCore as String, timeoutMinutes, disabledComponentArgs(removedComponents))
             }
             // helm --wait does not cover the Component CRs: wait until the component operator upgraded all of them,
             // and before the blueprint, because the blueprint operator itself may have been upgraded
@@ -838,10 +894,11 @@ exit 0
         }
     }
 
-    void helmUpgrade(String release, String chartNamespace, String chart, String version, int timeoutMinutes) {
+    void helmUpgrade(String release, String chartNamespace, String chart, String version, int timeoutMinutes, String extraArgs = "") {
         beginStep("helm upgrade of ${release} to ${chartNamespace}/${chart}:${version}")
         script.sh "helm upgrade ${release} oci://${HELM_REGISTRY}/${chartNamespace}/${chart} --version ${version} " +
-                "--namespace ${currentConfig.namespace} --reset-then-reuse-values --wait --wait-for-jobs --timeout ${timeoutMinutes}m"
+                "--namespace ${currentConfig.namespace} --reset-then-reuse-values --wait --wait-for-jobs --timeout ${timeoutMinutes}m" +
+                extraArgs
     }
 
     void ensureWorkspaceExists(String workspace) {
@@ -871,7 +928,7 @@ exit 0
     }
 
     /**
-     * Waits until every Component CR in the ecosystem namespace has health "available".
+     * Waits until every Component CR in the ecosystem namespace has health "available", except removedComponents.
      * Runs after the StorageClass and the ConfigMaps exist, since components waiting for them cannot become healthy
      * before. Fails the build with the unhealthy components after the timeout.
      */
@@ -879,7 +936,7 @@ exit 0
         int attempts = Math.max(1, (int) (timeoutMinutes * 60 / COMPONENT_HEALTH_POLL_SECONDS))
         List<String> unhealthy = []
         for (int i = 0; i < attempts; i++) {
-            List<Map> components = getComponents()
+            List<Map> components = withoutComponents(getComponents(), removedComponents)
             unhealthy = unhealthyComponents(components)
             if (!components.isEmpty() && unhealthy.isEmpty()) {
                 script.echo "All ${components.size()} components are healthy"
@@ -975,6 +1032,12 @@ exit 0
             }
         }
         return result
+    }
+
+    /** The components whose name is not in names. */
+    @NonCPS
+    static List<Map> withoutComponents(List<Map> components, List<String> names) {
+        return components.findAll { !(names ?: []).contains(it.name) }
     }
 
     @NonCPS

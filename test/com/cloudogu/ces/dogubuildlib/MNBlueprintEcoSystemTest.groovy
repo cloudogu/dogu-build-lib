@@ -921,4 +921,62 @@ spec:
         Map data = scriptMock.yamlFiles.get("integrationTests/mn_params_modified.yaml") as Map
         assertEquals(["k8s/k8s-ces-control", "k8s/k8s-jenkins-agent-integration"], data["Disabled components"])
     }
+
+    @Test
+    void componentNamesShouldDropTheHelmNamespaceAndDuplicates() {
+        assertEquals(["k8s-jenkins-agent-integration", "k8s-loki"],
+                MNBlueprintEcoSystem.componentNames(["k8s/k8s-jenkins-agent-integration", "k8s-loki", "other/k8s-loki"]))
+        assertEquals([], MNBlueprintEcoSystem.componentNames(null))
+    }
+
+    @Test
+    void componentNamesShouldRejectNamesThatAreNoKubernetesNames() {
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException) {
+            MNBlueprintEcoSystem.componentNames(["k8s/foo; rm -rf /"])
+        }
+        assertTrue(ex.message.contains("foo; rm -rf /"))
+    }
+
+    @Test
+    void removeDisabledComponentsShouldDeleteTheirComponentCrsWithoutWaiting() {
+        ScriptMock scriptMock = new ScriptMock()
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.removedComponents = ["k8s-jenkins-agent-integration", "k8s-ces-control"]
+
+        eco.removeDisabledComponents()
+
+        assertEquals(["kubectl delete component k8s-jenkins-agent-integration --namespace=ecosystem --ignore-not-found --wait=false",
+                      "kubectl delete component k8s-ces-control --namespace=ecosystem --ignore-not-found --wait=false"],
+                scriptMock.actualShStringArgs.findAll { it.startsWith("kubectl delete component") })
+    }
+
+    @Test
+    void waitForComponentsHealthyShouldIgnoreRemovedComponents() {
+        ScriptMock scriptMock = new ScriptMock()
+        scriptMock.expectedShRetValueForScript.put(GET_COMPONENTS,
+                componentsJson(["k8s-jenkins-agent-integration": "unavailable", "k8s-dogu-operator": "available"]))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.removedComponents = ["k8s-jenkins-agent-integration"]
+
+        eco.waitForComponentsHealthy(1)
+
+        assertEquals("All 1 components are healthy", scriptMock.actualEcho.last())
+        assertEquals(0f, scriptMock.milliSecondsSleeped, 0f)
+    }
+
+    @Test
+    void upgradeShouldKeepRemovedComponentsDisabledInEcosystemCore() {
+        ScriptMock scriptMock = new ScriptMock()
+        scriptMock.expectedShRetValueForScript.put(GET_COMPONENTS, componentsJson(["k8s-dogu-operator": "available"]))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.removedComponents = ["k8s-jenkins-agent-integration"]
+
+        eco.upgrade([versionEcosystemCore: "2.2.0", versionK8SComponentOperatorCrd: "1.11.0", upgradeTimeoutMinutes: 20])
+
+        List<String> helm = scriptMock.actualShStringArgs.findAll { it.startsWith("helm upgrade") }
+        assertFalse(helm[0].contains("--set"))
+        assertEquals("helm upgrade ecosystem-core oci://registry.cloudogu.com/k8s-itz/ecosystem-core --version 2.2.0 " +
+                "--namespace ecosystem --reset-then-reuse-values --wait --wait-for-jobs --timeout 20m" +
+                " --set ecosystem-core.components.k8s-jenkins-agent-integration.disabled=true", helm[1])
+    }
 }

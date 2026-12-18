@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MNBlueprintEcoSystem`: `destroy()` waits up to 30 minutes for an active Coder build, since Coder rejects the deletion before
 - `MNBlueprintEcoSystem`: "Enable Backup" is always set, so the Coder template creates the Secret `velero-backup-target` that the Velero of the ITZ chart needs
 - `MNBlueprintEcoSystem`: ecosystem-core is installed from the ITZ chart namespace `k8s-itz` (`MultiNodeEcoSystem` keeps `k8s`); the CRDs still come from `k8s`
+- `MNBlueprintEcoSystem`: `disabledComponents` are removed after the installation and stay disabled on `upgrade()`, because the Coder template cannot disable components of the ITZ chart, which wraps the ecosystem-core chart
 
 ### Changed
 - Build: CI uses ces-build-lib 6.1.1 on the cpu2mem4 workers, pom.xml no longer depends on ces-build-lib, Maven plugin and test dependency updates (no effect on library users)
