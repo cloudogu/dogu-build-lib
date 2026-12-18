@@ -1,0 +1,70 @@
+#58539 Release check: run the whole test through a proxy
+=========================================================
+
+Goal: every test cluster gets its own forward proxy and the Secret "blueprint-config" points to it, like the
+ITZ proxy, so the proxy settings of the ITZ blueprint are tested unchanged. Optional: block direct internet
+access, so the test proves that the proxy is really used.
+
+Why: nexus 3.86.2-7 restarts forever on the test cluster. The template sets global.proxy-server/-port to "",
+nexus writes the empty port unquoted into nexusConfParameters.json, the JSON is invalid and startup.sh fails.
+Removing the proxy config from the blueprint was rejected: the test must work with a proxy.
+
+Choice: Squid pod inside each test cluster (recommended)
+  + nothing shared to run, created and deleted with the cluster, no extra GCP cost or credentials
+  - only shows "works with a proxy configured", unless egress is blocked too (step 5)
+  Alternative: one shared proxy VM in GCP: closer to the ITZ, but shared infrastructure, cost, single point
+  of failure for parallel builds.
+
+Open questions (clear first)
+----------------------------
+[ ] Proxy port at the ITZ: blueprint-itz/puppet/blueprint-secret-config.yaml only sets global.proxy-server,
+    not global.proxy-port, but the blueprint references it. Is the port set elsewhere? If not, the blueprint
+    operator fails on the missing key or sets it empty, and nexus would fail at the ITZ the same way
+    (real finding for the release).
+[ ] Does the ITZ proxy need authentication? The blueprint only references server and port: start without.
+[ ] Is step 5 (block direct internet access) wanted now or later?
+
+1. Coder template (coder-k8s-ces-cluster-template, branch poc/58539_neue_template_fuer_blueprint)
+-------------------------------------------------------------------------------------------------
+[ ] New Coder parameter "Test Proxy" (bool, default false, so the regular dogu pipelines do not change).
+    blueprint_proxy_server/-port are template variables today (fixed at push), not workspace parameters.
+[ ] If true: proxy.tf with namespace "proxy", Squid Deployment (e.g. ubuntu/squid, ideally mirrored to
+    registry.cloudogu.com against Docker Hub rate limits), ConfigMap squid.conf (allow the pod CIDR, log to
+    stdout), Service squid.proxy.svc.cluster.local:3128.
+[ ] Order: after the namespace, before module.ces applies the blueprint (like blueprint-conf.tf). Wait until
+    Squid is ready.
+[ ] global.proxy-server = squid.proxy.svc.cluster.local, global.proxy-port = 3128. Keep the variables as an
+    override for an external proxy.
+[ ] Check the format proxy/server expects (host or URL), the same as the ITZ value @proxyfqdn.
+
+2. dogu-build-lib, MNBlueprintEcoSystem
+---------------------------------------
+[ ] Setup config option testProxy: true, createMNParameter() passes it as "Test Proxy".
+[ ] collectLogs() also archives the Squid access log (kubectl logs -n proxy deploy/squid).
+[ ] Optional: after the integration tests, print a summary of the proxy use (hosts per dogu).
+[ ] Tests in MNBlueprintEcoSystemTest.
+
+3. ecosystem-core-itz, ci/release-check.groovy
+----------------------------------------------
+[ ] Parameter UseProxy (default true), pass testProxy in setupConfig(). The upgrade test uses the same
+    cluster, so the proxy is there before and after the upgrade.
+[ ] Mention the proxy in the failure message; the access log is part of the failure logs.
+
+4. Nexus
+--------
+[ ] With a real port nexusConfParameters.json is valid and nexus should start: verify.
+[ ] Report the empty-port bug to the nexus dogu team (treat empty values as "not set", quote the port).
+
+5. Optional: allow internet access only through the proxy
+---------------------------------------------------------
+[ ] NetworkPolicy in "ecosystem": egress only to DNS, the cluster, the proxy and the API server.
+[ ] GKE needs network policy enforcement (Dataplane V2): not set in k8s-ecosystem terraform/google_gke yet.
+[ ] Image pulls by the kubelet are not affected. The operators reach dogu.cloudogu.com and
+    registry.cloudogu.com directly (the ITZ uses the ces-mirror): restrict the policy to dogu pods
+    (label dogu.name) first, otherwise the install breaks. Cypress on the Jenkins agent is not affected.
+
+6. Documentation
+----------------
+[ ] docs/release-check-*.md (ecosystem-core-itz), template README, PlantUML figures.
+
+Order: 1 -> 2 -> 3, one commit each.
