@@ -898,4 +898,27 @@ spec:
         assertEquals(errors, 0, process.waitFor())
         assertFalse(content.contains(".data"))
     }
+
+    @Test
+    void disabledComponentsShouldAddToTheTemplateDefaultsWithoutDuplicates() {
+        assertEquals(["k8s/k8s-ces-control", "k8s/k8s-jenkins-agent-integration"],
+                MNBlueprintEcoSystem.disabledComponents(["k8s/k8s-ces-control"],
+                        ["k8s/k8s-jenkins-agent-integration", "k8s/k8s-ces-control"]))
+        assertEquals(["k8s/k8s-ces-control"], MNBlueprintEcoSystem.disabledComponents(["k8s/k8s-ces-control"], null))
+        assertEquals([], MNBlueprintEcoSystem.disabledComponents(null, null))
+    }
+
+    @Test
+    void createMNParameterShouldPassDisabledComponentsToTheTemplate() {
+        ScriptMock scriptMock = new ScriptMock()
+        MNBlueprintEcoSystem eco = new MNBlueprintEcoSystem(scriptMock, "gcloudCreds", "coderCreds")
+        eco.coderRichParameters = [[name: "Disabled components", default_value: '["k8s/k8s-ces-control"]']]
+        eco.blueprintYaml = BLUEPRINT
+
+        eco.createMNParameter([machineType: "n2-standard-4", nodeCount: "1", namespace: "ecosystem", additionalDogus: [],
+                               additionalComponents: [], disabledComponents: ["k8s/k8s-jenkins-agent-integration"]] + VERSIONS)
+
+        Map data = scriptMock.yamlFiles.get("integrationTests/mn_params_modified.yaml") as Map
+        assertEquals(["k8s/k8s-ces-control", "k8s/k8s-jenkins-agent-integration"], data["Disabled components"])
+    }
 }

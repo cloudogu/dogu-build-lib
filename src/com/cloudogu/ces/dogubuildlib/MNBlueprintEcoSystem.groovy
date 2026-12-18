@@ -19,6 +19,7 @@ import groovy.json.JsonSlurperClassic
  * - setup() creates the StorageClass "longhorn-simple" on the GKE test cluster, because the ITZ chart uses it for
  *   monitoring and support-archive volumes. It is backed by GKE persistent disks.
  * - setup() applies ConfigMaps after the ecosystem is installed.
+ * - setup() can disable components of ecosystem-core (disabledComponents), e.g. ones that cannot run on the test cluster.
  * - setup() waits until every component is healthy and fails the build otherwise, because the blueprint's
  *   EcosystemHealthy condition only covers dogus.
  * - runBlueprintIntegrationTests() runs the Cypress integration tests of every installed dogu that has some.
@@ -121,6 +122,8 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * - configMaps: [name: [key: value]] applied after setup
      * - configMapFiles: list of manifest files in the workspace applied after setup
      * - componentHealthTimeoutMinutes: how long to wait for all components to be healthy, default 15
+     * - disabledComponents: components of ecosystem-core not to install, as "<helm namespace>/<name>",
+     *   e.g. ["k8s/k8s-jenkins-agent-integration"]. Added to the "Disabled components" of the Coder template.
      * - keepWorkspaceOnFailure: do not delete the workspace if something fails, default false
      * - everything MultiNodeEcoSystem.setup() accepts
      *
@@ -187,6 +190,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         data['Enable Backup'] = true
         data['Necessary dogus'] = []
         data['Additional dogus'] = []
+        data['Disabled components'] = disabledComponents(data['Disabled components'] as List, config.disabledComponents as List)
         script.writeYaml(file: MN_PARAMETER_FILE, data: data, overwrite: true)
         script.echo "Blueprint set in ${MN_PARAMETER_FILE}, dogus are taken from the blueprint only"
 
@@ -195,6 +199,21 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
             // is healthy. Set it now, so a workspace that fails before that is deleted too.
             setMnWorkspaceCreated(true)
         }
+    }
+
+    /**
+     * The template's disabled components (e.g. k8s/k8s-ces-control) plus the given ones, without duplicates.
+     */
+    @NonCPS
+    static List<String> disabledComponents(List templateDefaults, List additional) {
+        List<String> result = []
+        for (def component : (templateDefaults ?: []) + (additional ?: [])) {
+            String name = component as String
+            if (name && !result.contains(name)) {
+                result << name
+            }
+        }
+        return result
     }
 
     /**
