@@ -1,5 +1,7 @@
 package com.cloudogu.ces.dogubuildlib
 
+import com.cloudbees.groovy.cps.NonCPS
+
 class Cypress {
 
     def script
@@ -9,7 +11,14 @@ class Cypress {
             enableScreenshots    : true,
             timeoutInMinutes     : 15,
             additionalDockerArgs : "",
+            // Must not contain --env/-e, --config/-c or --expose where the library sets them itself:
+            // Cypress keeps only the last of a repeated flag. Use the map options below instead.
             additionalCypressArgs: "",
+            // Cucumber tag filter, e.g. "not @ignore". Passed as --env TAGS=... before Cypress 15.17,
+            // as --expose tags=... from 15.17 on, depending on the version in cypressImage.
+            tags                 : "",
+            // Extra --config values. The library's own (screenshotOnRunFailure, video, the folders) win.
+            additionalCypressConfig: [:],
             // Extra --env values to pass to cypress (e.g. [TAGS: "not @ignore"].
             // Use this rather than embedding another --env flag in additionalCypressArgs.
             // Cypress's CLI does not merge repeated --env flags, only the last one wins!
@@ -56,7 +65,10 @@ class Cypress {
                         // Cypress's CLI doesn't merge repeated --config flags - only the last one
                         // survives - so this needs to be one combined flag, especially now that
                         // screenshotsFolder/videosFolder can be added below.
-                        Map cypressConfig = [
+                        // Extra values first, so the library's own overwrite them.
+                        Map cypressConfig = [:]
+                        cypressConfig << (this.config.additionalCypressConfig ?: [:])
+                        cypressConfig << [
                                 screenshotOnRunFailure: this.config.enableScreenshots,
                                 video                 : this.config.enableVideo,
                         ]
@@ -70,15 +82,64 @@ class Cypress {
                         cypressRunArgs <<= " --config " + cypressConfig.keySet().collect { key -> "${key}=${cypressConfig[key]}" }.join(",")
                         cypressRunArgs <<= " --reporter junit"
                         cypressRunArgs <<= " --reporter-options mochaFile=cypress-reports/TEST-${runID}-[hash].xml"
-                        if (this.config.additionalCypressEnv) {
-                            Map additionalCypressEnv = this.config.additionalCypressEnv
+                        String tags = this.config.tags ?: ""
+                        boolean exposeTags = tags && supportsExpose(this.config.cypressImage.toString())
+                        Map cypressEnv = [:]
+                        cypressEnv << (this.config.additionalCypressEnv ?: [:])
+                        if (tags && !exposeTags) {
+                            cypressEnv.TAGS = tags
+                        }
+                        if (cypressEnv) {
                             // Single-quote each value to survive shell word-splitting (e.g. "not @ignore").
-                            cypressRunArgs <<= " --env " + additionalCypressEnv.keySet().collect { key -> "${key}=" + singleQuoteWrap(additionalCypressEnv[key].toString()) }.join(",")
+                            cypressRunArgs <<= " --env " + cypressEnv.keySet().collect { key -> "${key}=" + singleQuoteWrap(cypressEnv[key].toString()) }.join(",")
+                        }
+                        if (exposeTags) {
+                            cypressRunArgs <<= " --expose tags=" + singleQuoteWrap(tags)
+                        }
+                        String conflict = conflictingCypressArg(this.config.additionalCypressArgs.toString(), cypressEnv as boolean, exposeTags)
+                        if (conflict) {
+                            script.error("additionalCypressArgs must not contain ${conflict}, which the library sets itself and Cypress " +
+                                    "keeps only once. Use additionalCypressConfig, additionalCypressEnv or tags instead.")
+                            return
                         }
                         cypressRunArgs <<= " " + this.config.additionalCypressArgs
                         script.sh "cd integrationTests/ && rm -rf node_modules && yarn install && yarn cypress run ${cypressRunArgs}"
                     }
         }
+    }
+
+    /**
+     * From Cypress 15.17 on, values that the spec code reads (like the tag filter) come from --expose
+     * instead of --env. Unknown versions (e.g. "latest", a digest) count as older.
+     */
+    @NonCPS
+    static boolean supportsExpose(String cypressImage) {
+        def version = (cypressImage =~ /:(\d+)\.(\d+)(?:\.\d+)?$/)
+        if (!version.find()) {
+            return false
+        }
+        int major = version.group(1) as int
+        int minor = version.group(2) as int
+        return major > 15 || (major == 15 && minor >= 17)
+    }
+
+    /**
+     * The flag in additionalCypressArgs that would replace one the library sets, or null.
+     */
+    @NonCPS
+    static String conflictingCypressArg(String additionalCypressArgs, boolean libraryEnv, boolean libraryExpose) {
+        for (String arg : (additionalCypressArgs ?: "").tokenize(" ")) {
+            if (arg == "--config" || arg == "-c" || arg.startsWith("--config=")) {
+                return "--config"
+            }
+            if (libraryEnv && (arg == "--env" || arg == "-e" || arg.startsWith("--env="))) {
+                return "--env"
+            }
+            if (libraryExpose && (arg == "--expose" || arg.startsWith("--expose="))) {
+                return "--expose"
+            }
+        }
+        return null
     }
 
     private static String singleQuoteWrap(String value) {

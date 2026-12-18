@@ -379,6 +379,111 @@ class CypressTest {
     }
 
     @Test
+    void testTagsBecomeEnvBeforeCypress1517() {
+        def config = [cypressImage: "cypress/included:13.17.0", tags: "not @ignore"]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.shList[2].contains(" --env TAGS='not @ignore'")
+        assert !mockedScript.shList[2].contains("--expose")
+    }
+
+    @Test
+    void testTagsBecomeExposeFromCypress1517() {
+        def config = [cypressImage: "cypress/included:15.17.0", tags: "not @ignore", additionalCypressEnv: [OTHER: "x"]]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.shList[2].contains(" --env OTHER='x' --expose tags='not @ignore'")
+        assert !mockedScript.shList[2].contains("TAGS=")
+    }
+
+    @Test
+    void testTagsWinOverAdditionalEnv() {
+        def config = [cypressImage: "cypress/included:13.17.0", tags: "not @ignore", additionalCypressEnv: [TAGS: "@other", OTHER: "x"]]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.shList[2].contains(" --env TAGS='not @ignore',OTHER='x'")
+    }
+
+    @Test
+    void testAdditionalConfigIsMergedAndLibraryValuesWin() {
+        def config = [additionalCypressConfig: [video: true, defaultCommandTimeout: 10000], enableVideo: false]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.shList[2].contains(" --config video=false,defaultCommandTimeout=10000,screenshotOnRunFailure=true ")
+    }
+
+    @Test
+    void testAdditionalArgsMustNotRepeatConfig() {
+        def config = [additionalCypressArgs: "--config video=true"]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.errorList.size() == 1
+        assert mockedScript.errorList[0].contains("--config")
+        assert mockedScript.shList.size() == 2
+    }
+
+    @Test
+    void testAdditionalArgsMayUseEnvWhenTheLibrarySetsNone() {
+        def config = [additionalCypressArgs: "-e NEW_ENVIRONMENT_VARIABLE='TestContent'"]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.errorList.isEmpty()
+        assert mockedScript.shList[2].contains(" -e NEW_ENVIRONMENT_VARIABLE='TestContent'")
+    }
+
+    @Test
+    void testAdditionalArgsMustNotRepeatEnvWhenTheLibrarySetsIt() {
+        def config = [tags: "not @ignore", additionalCypressArgs: "-e OTHER=x"]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.errorList.size() == 1
+        assert mockedScript.errorList[0].contains("--env")
+    }
+
+    @Test
+    void testAdditionalArgsMustNotRepeatExposeWhenTheLibrarySetsIt() {
+        def config = [cypressImage: "cypress/included:16.0.1", tags: "not @ignore", additionalCypressArgs: "--expose a=b"]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.errorList.size() == 1
+        assert mockedScript.errorList[0].contains("--expose")
+    }
+
+    @Test
+    void testSupportsExpose() {
+        assert !Cypress.supportsExpose("cypress/included:13.17.0")
+        assert !Cypress.supportsExpose("cypress/included:15.16.9")
+        assert Cypress.supportsExpose("cypress/included:15.17.0")
+        assert Cypress.supportsExpose("cypress/included:16.0.0")
+        assert !Cypress.supportsExpose("cypress/included:latest")
+        assert !Cypress.supportsExpose("cypress/included")
+    }
+
+    @Test
     void test_Cypress_updateCypressConfiguration_noCypressAvailable() {
         // given
         ScriptMock scriptMock = new ScriptMock()
