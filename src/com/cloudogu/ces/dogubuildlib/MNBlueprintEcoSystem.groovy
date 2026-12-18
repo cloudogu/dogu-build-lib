@@ -25,6 +25,8 @@ import groovy.json.JsonSlurperClassic
  * - upgrade() upgrades the operator CRDs, ecosystem-core and the blueprint of the running ecosystem.
  * - If setup(), upgrade() or runBlueprintIntegrationTests() fails, the logs of the workspace are archived and the
  *   workspace is deleted. cleanupOnFailure() does the same for any other pipeline steps.
+ * - If one of them fails, failureReason says in which step, e.g. whether "coder create" failed while creating the GKE
+ *   cluster, installing ecosystem-core or verifying the blueprint, see diagnoseWorkspaceState().
  *
  * Limits of the Coder template (k8s-ces-cluster), which this class cannot change:
  * - With a blueprint, the template ignores "Necessary dogus" and "Additional dogus", so additionalDogus has no effect.
@@ -66,6 +68,13 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     static final String K8S_CHART_NAMESPACE = "k8s"
     /** Helm release names, as created by the ces-module of the Coder template. */
     static final String ECOSYSTEM_CORE_RELEASE = "ecosystem-core"
+    /**
+     * Step of "coder create". The Coder template creates the GKE cluster, installs ecosystem-core and waits until the
+     * blueprint is ready, all in one "terraform apply": handleFailure() finds out from the cluster which of them failed.
+     */
+    static final String STEP_CREATE_WORKSPACE = "create the Coder workspace (GKE cluster, ecosystem-core installation, blueprint verification)"
+    /** Longest blueprint condition message put into failureReason. */
+    static final int MAX_DIAGNOSIS_MESSAGE_LENGTH = 500
     static final String COMPONENT_OPERATOR_CRD_RELEASE = "k8s-component-operator-crd"
     static final String BLUEPRINT_OPERATOR_CRD_RELEASE = "k8s-blueprint-operator-crd"
 
@@ -80,6 +89,13 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     boolean workspaceKept = false
     /** Last error handled by handleFailure(), so nested cleanupOnFailure() calls handle it only once. */
     Throwable handledError
+    /** Step setup(), upgrade() or runBlueprintIntegrationTests() is in, see beginStep(). */
+    String currentStep = ""
+    /**
+     * Why the last setup(), upgrade(), runBlueprintIntegrationTests() or cleanupOnFailure() failed: the phase, the step
+     * and the error. Empty if it did not fail. Set before the error is rethrown, so the pipeline can report it.
+     */
+    String failureReason = ""
 
     MNBlueprintEcoSystem(Object script, String gcloudCredentials, String coderCredentials, String clusterSuffix = "") {
         super(script, gcloudCredentials, coderCredentials, clusterSuffix)
@@ -120,6 +136,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
     /** Does the work of setup(). Separate method, because super.setup() cannot be called in a closure on Jenkins. */
     void setupFromBlueprint(config) {
         keepWorkspaceOnFailure = config.keepWorkspaceOnFailure ? true : false
+        beginStep("validate the setup config")
         validateSetupConfig(config)
         blueprintYaml = readBlueprint(config)
 
@@ -127,17 +144,31 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
             script.echo "WARNING: additionalDogus ${config.additionalDogus} are ignored by the Coder template when a blueprint is passed. Add them to the blueprint instead."
         }
         if (config.clustername) {
+            beginStep("check the reused workspace '${config.clustername}'")
             script.echo "WARNING: Reusing workspace '${config.clustername}'. The blueprint and versions are not applied to an existing workspace."
             ensureWorkspaceExists(config.clustername as String)
             setCoder_workspace(config.clustername as String)
             workspaceReused = true
+            beginStep("connect to the reused workspace '${config.clustername}'")
+        } else {
+            beginStep(STEP_CREATE_WORKSPACE)
         }
 
         super.setup(config)
 
+        beginStep("create the StorageClass ${ITZ_STORAGE_CLASS}")
         applyItzStorageClass()
+        beginStep("apply the ConfigMaps")
         applyConfigMaps(config)
+        beginStep("wait until all ecosystem-core components are healthy")
         waitForComponentsHealthy((config.componentHealthTimeoutMinutes ?: DEFAULT_COMPONENT_HEALTH_TIMEOUT_MINUTES) as int)
+        currentStep = ""
+    }
+
+    /** Remembers the step for failureReason and prints it, so the log shows where a failure happened. */
+    void beginStep(String step) {
+        currentStep = step
+        script.echo "MNBlueprintEcoSystem: ${step}"
     }
 
     /**
@@ -175,6 +206,7 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
      * The workspace of a successful build is not deleted, that is still up to destroy().
      */
     void cleanupOnFailure(String phase = "pipeline", Closure body) {
+        failureReason = ""
         try {
             body.call()
         } catch (Throwable error) {
@@ -193,7 +225,14 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
             return
         }
         handledError = error
-        if (!mnWorkspaceCreated && !workspaceReused) {
+        boolean hasWorkspace = mnWorkspaceCreated || workspaceReused
+        String diagnosis = ""
+        if (hasWorkspace && currentStep == STEP_CREATE_WORKSPACE) {
+            diagnosis = diagnoseWorkspace()
+        }
+        failureReason = describeFailure(phase, currentStep, diagnosis, error)
+        script.echo "========== FAILURE: ${failureReason}"
+        if (!hasWorkspace) {
             return // failed before there was a workspace, or it is already deleted
         }
 
@@ -218,6 +257,104 @@ class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
         } catch (Throwable deleteError) {
             script.echo "WARNING: Could not delete workspace '${coder_workspace}', delete it manually in Coder: ${deleteError}"
         }
+    }
+
+    /**
+     * The failure reason: phase, step, what the cluster state says about it (diagnosis, may be empty) and the error.
+     */
+    @NonCPS
+    static String describeFailure(String phase, String step, String diagnosis, Throwable error) {
+        String reason = "'${phase}' failed" + (step ? " in step '${step}'" : "")
+        if (diagnosis) {
+            reason += ": ${diagnosis}"
+        }
+        String errorText = error instanceof InterruptedException ? "aborted or timed out" : (error.message ?: error.toString())
+        return "${reason}. Error: ${errorText}".toString()
+    }
+
+    /**
+     * Finds out from the cluster which part of "coder create" failed, see diagnoseWorkspaceState(). Never throws.
+     */
+    String diagnoseWorkspace() {
+        String basePath = "${CONFIG_MAP_DIR}/diagnosis"
+        try {
+            script.sh "mkdir -p '${CONFIG_MAP_DIR}'"
+            runInWorkspace(workspaceDiagnosisScript(), basePath, 120)
+            String output = script.readFile(file: "${basePath}.log".toString()) as String
+            return diagnoseWorkspaceState(output, currentConfig?.namespace as String)
+        } catch (InterruptedException interrupted) {
+            throw interrupted
+        } catch (Throwable diagnosisError) {
+            return "could not find out which part failed: ${diagnosisError}"
+        }
+    }
+
+    /**
+     * Prints key=value lines about the cluster for diagnoseWorkspaceState(): whether it is reachable, the status of
+     * the latest revision of the ecosystem-core helm release (from its helm secrets, helm itself is not needed) and
+     * the conditions of the blueprint.
+     */
+    String workspaceDiagnosisScript() {
+        return "NS='${currentConfig.namespace}'\nBLUEPRINT='${ecosystem_blueprint}'\nRELEASE='${ECOSYSTEM_CORE_RELEASE}'\n" + '''
+if ! kubectl get namespace "$NS" >/dev/null 2>&1; then
+  echo "cluster=unreachable"
+  exit 0
+fi
+echo "cluster=reachable"
+echo "ecosystemCore=$(kubectl get secrets -n "$NS" -l "owner=helm,name=$RELEASE" -o jsonpath='{range .items[*]}{.metadata.labels.version} {.metadata.labels.status}{"\\n"}{end}' | sort -n | tail -n 1 | cut -d' ' -f2)"
+if kubectl get blueprint "$BLUEPRINT" -n "$NS" >/dev/null 2>&1; then
+  echo "blueprint=$(kubectl get blueprint "$BLUEPRINT" -n "$NS" -o jsonpath='{.status.conditions[?(@.type=="EcosystemHealthy")].status} {.status.conditions[?(@.type=="Completed")].status}')"
+  echo "blueprintMessage=$(kubectl get blueprint "$BLUEPRINT" -n "$NS" -o jsonpath='{range .status.conditions[?(@.status=="False")]}{.type}: {.message}; {end}' | tr '\\n' ' ')"
+else
+  echo "blueprint=missing"
+fi
+exit 0
+'''
+    }
+
+    /**
+     * Turns the output of workspaceDiagnosisScript() into the part of "coder create" that failed. The Coder template
+     * creates the GKE cluster, then installs ecosystem-core, then waits until the blueprint is ready, so the first
+     * part that is not done is the one that failed.
+     */
+    @NonCPS
+    static String diagnoseWorkspaceState(String output, String namespace) {
+        Map<String, String> values = [:]
+        (output ?: "").readLines().each { String line ->
+            int separator = line.indexOf('=')
+            if (separator > 0) {
+                values[line.substring(0, separator).trim()] = line.substring(separator + 1).trim()
+            }
+        }
+        if (!values.cluster) {
+            return "GKE cluster or Coder workspace creation failed: the workspace cannot be reached, see the 'coder create' output above"
+        }
+        if (values.cluster == "unreachable") {
+            return "GKE cluster creation failed: the cluster or its namespace '${namespace}' cannot be reached".toString()
+        }
+        String ecosystemCore = values.ecosystemCore
+        if (!ecosystemCore) {
+            return "ecosystem-core installation failed: the helm release '${ECOSYSTEM_CORE_RELEASE}' does not exist".toString()
+        }
+        if (ecosystemCore != "deployed") {
+            return "ecosystem-core installation failed: the helm release '${ECOSYSTEM_CORE_RELEASE}' is '${ecosystemCore}'".toString()
+        }
+        String blueprint = values.blueprint
+        if (blueprint == "missing") {
+            return "blueprint verification failed: ecosystem-core is installed, but the blueprint was not created"
+        }
+        if (blueprint != "True True") {
+            List<String> states = (blueprint ?: "").split(" ").findAll { it } as List<String>
+            String healthy = states.size() > 0 ? states[0] : "unknown"
+            String completed = states.size() > 1 ? states[1] : "unknown"
+            String message = values.blueprintMessage ?: ""
+            if (message.length() > MAX_DIAGNOSIS_MESSAGE_LENGTH) {
+                message = message.substring(0, MAX_DIAGNOSIS_MESSAGE_LENGTH) + "..."
+            }
+            return ("blueprint verification failed: ecosystem-core is installed, but the blueprint is not ready " +
+                    "(EcosystemHealthy=${healthy}, Completed=${completed})" + (message ? ": ${message}" : "")).toString()
+        }
+        return "ecosystem-core is installed and the blueprint is ready, so the failure happened after the blueprint verification"
     }
 
     /**
@@ -414,7 +551,9 @@ exit 0
      */
     void runBlueprintIntegrationTests(config = [:]) {
         cleanupOnFailure("integration tests") {
+            beginStep("run the integration tests of all dogus")
             testInstalledDogus(config)
+            currentStep = ""
         }
     }
 
@@ -557,6 +696,7 @@ exit 0
 
     /** Does the work of upgrade(). */
     void upgradeEcosystem(config) {
+        beginStep("validate the upgrade config")
         List<String> chartKeys = ["versionK8SComponentOperatorCrd", "versionK8SBlueprintOperatorCrd", "versionEcosystemCore"]
         boolean chartsChange = false
         for (int i = 0; i < chartKeys.size(); i++) {
@@ -572,7 +712,9 @@ exit 0
         int timeoutMinutes = (config.upgradeTimeoutMinutes ?: DEFAULT_UPGRADE_TIMEOUT_MINUTES) as int
 
         if (chartsChange) {
+            beginStep("install helm on the Jenkins agent")
             installHelm()
+            beginStep("log in to the helm registry")
             helmRegistryLogin()
             if (config.versionK8SComponentOperatorCrd) {
                 helmUpgrade(COMPONENT_OPERATOR_CRD_RELEASE, K8S_CHART_NAMESPACE, COMPONENT_OPERATOR_CRD_RELEASE,
@@ -588,14 +730,19 @@ exit 0
             }
             // helm --wait does not cover the Component CRs: wait until the component operator upgraded all of them,
             // and before the blueprint, because the blueprint operator itself may have been upgraded
+            beginStep("wait until all components are healthy after the chart upgrades")
             waitForComponentsHealthy(timeoutMinutes)
         }
 
         if (blueprintChanges) {
+            beginStep("replace the blueprint")
             Map expectedDogus = upgradeBlueprint(readBlueprint(config))
+            beginStep("blueprint verification after the upgrade (blueprint ready, dogus upgraded)")
             waitForBlueprintUpgraded(expectedDogus, timeoutMinutes)
+            beginStep("wait until all components are healthy after the blueprint upgrade")
             waitForComponentsHealthy(timeoutMinutes)
         }
+        currentStep = ""
         script.echo "Upgrade finished"
     }
 
@@ -673,7 +820,7 @@ exit 0
     }
 
     void helmUpgrade(String release, String chartNamespace, String chart, String version, int timeoutMinutes) {
-        script.echo "Upgrading ${release} to ${chartNamespace}/${chart}:${version}"
+        beginStep("helm upgrade of ${release} to ${chartNamespace}/${chart}:${version}")
         script.sh "helm upgrade ${release} oci://${HELM_REGISTRY}/${chartNamespace}/${chart} --version ${version} " +
                 "--namespace ${currentConfig.namespace} --reset-then-reuse-values --wait --wait-for-jobs --timeout ${timeoutMinutes}m"
     }

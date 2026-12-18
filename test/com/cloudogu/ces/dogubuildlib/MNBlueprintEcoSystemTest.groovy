@@ -790,4 +790,112 @@ spec:
         }
         assertFalse((eco.clusterSummaryScript() + eco.clusterDetailsScript()).contains("secret"))
     }
+
+    static final String NS = "ecosystem"
+
+    @Test
+    void diagnoseWorkspaceStateShouldNameTheFirstPartOfCoderCreateThatIsNotDone() {
+        assertTrue(MNBlueprintEcoSystem.diagnoseWorkspaceState("Command failed or timed out after 120 seconds", NS)
+                .startsWith("GKE cluster or Coder workspace creation failed"))
+        assertEquals("GKE cluster creation failed: the cluster or its namespace 'ecosystem' cannot be reached",
+                MNBlueprintEcoSystem.diagnoseWorkspaceState("cluster=unreachable", NS))
+        assertEquals("ecosystem-core installation failed: the helm release 'ecosystem-core' does not exist",
+                MNBlueprintEcoSystem.diagnoseWorkspaceState("cluster=reachable\necosystemCore=\nblueprint=missing", NS))
+        assertEquals("ecosystem-core installation failed: the helm release 'ecosystem-core' is 'failed'",
+                MNBlueprintEcoSystem.diagnoseWorkspaceState("cluster=reachable\necosystemCore=failed\nblueprint=missing", NS))
+        assertEquals("blueprint verification failed: ecosystem-core is installed, but the blueprint was not created",
+                MNBlueprintEcoSystem.diagnoseWorkspaceState("cluster=reachable\necosystemCore=deployed\nblueprint=missing", NS))
+        assertEquals("blueprint verification failed: ecosystem-core is installed, but the blueprint is not ready " +
+                "(EcosystemHealthy=False, Completed=False): EcosystemHealthy: dogu redmine is not available;",
+                MNBlueprintEcoSystem.diagnoseWorkspaceState("cluster=reachable\necosystemCore=deployed\nblueprint=False False\n" +
+                        "blueprintMessage=EcosystemHealthy: dogu redmine is not available;", NS))
+        assertEquals("blueprint verification failed: ecosystem-core is installed, but the blueprint is not ready " +
+                "(EcosystemHealthy=unknown, Completed=unknown)",
+                MNBlueprintEcoSystem.diagnoseWorkspaceState("cluster=reachable\necosystemCore=deployed\nblueprint=\nblueprintMessage=", NS))
+        assertTrue(MNBlueprintEcoSystem.diagnoseWorkspaceState("cluster=reachable\necosystemCore=deployed\nblueprint=True True", NS)
+                .contains("after the blueprint verification"))
+    }
+
+    @Test
+    void diagnoseWorkspaceStateShouldShortenLongBlueprintMessages() {
+        String diagnosis = MNBlueprintEcoSystem.diagnoseWorkspaceState(
+                "cluster=reachable\necosystemCore=deployed\nblueprint=False False\nblueprintMessage=" + ("x" * 2000), NS)
+
+        assertTrue(diagnosis.endsWith("x" * MNBlueprintEcoSystem.MAX_DIAGNOSIS_MESSAGE_LENGTH + "..."))
+    }
+
+    @Test
+    void failedCreateShouldReportWhichPartOfCoderCreateFailed() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put("coder create", new RuntimeException("script returned exit code 1"))
+        scriptMock.files.put(".mn-blueprint/diagnosis.log", "cluster=reachable\necosystemCore=deployed\nblueprint=False False\nblueprintMessage=")
+        MNBlueprintEcoSystem eco = new OfflineEcoSystem(scriptMock)
+        scriptMock.expectedShRetValueForScript.put(workspaceRequest(eco), workspaceResponse("failed"))
+
+        assertThrows(RuntimeException) { eco.setup(SETUP) }
+
+        assertEquals(("'setup' failed in step '${MNBlueprintEcoSystem.STEP_CREATE_WORKSPACE}': blueprint verification failed: " +
+                "ecosystem-core is installed, but the blueprint is not ready (EcosystemHealthy=False, Completed=False). " +
+                "Error: script returned exit code 1").toString(), eco.failureReason)
+        assertTrue(scriptMock.actualEcho.contains("========== FAILURE: ${eco.failureReason}".toString()))
+        // diagnosed while the workspace still exists
+        assertTrue(scriptMock.allActualArgs.findIndexOf { it.contains("diagnosis.sh") } <
+                scriptMock.allActualArgs.findIndexOf { it.contains(DELETE) })
+    }
+
+    @Test
+    void failedStepAfterCreateShouldBeReportedWithoutDiagnosis() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put("storageclass-longhorn-simple", new RuntimeException("apply failed"))
+        scriptMock.env.TOKEN_ID = "id"
+        scriptMock.env.TOKEN_SECRET = "secret"
+        MNBlueprintEcoSystem eco = new OfflineEcoSystem(scriptMock)
+        scriptMock.expectedShRetValueForScript.put(workspaceRequest(eco), workspaceResponse("succeeded"))
+
+        assertThrows(RuntimeException) { eco.setup(SETUP) }
+
+        assertEquals("'setup' failed in step 'create the StorageClass longhorn-simple'. Error: apply failed", eco.failureReason)
+        assertEquals(0, scriptMock.count("diagnosis.sh"))
+    }
+
+    @Test
+    void failedUpgradeShouldReportTheHelmUpgradeOfEcosystemCore() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        scriptMock.failOn.put("helm upgrade ecosystem-core", new RuntimeException("helm failed"))
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+
+        assertThrows(RuntimeException) { eco.upgrade([versionEcosystemCore: "2.1.0"]) }
+
+        assertEquals("'upgrade' failed in step 'helm upgrade of ecosystem-core to k8s-itz/ecosystem-core:2.1.0'. Error: helm failed",
+                eco.failureReason)
+    }
+
+    @Test
+    void successfulCallShouldResetTheFailureReason() {
+        FailingScriptMock scriptMock = new FailingScriptMock()
+        TestableEcoSystem eco = new TestableEcoSystem(scriptMock)
+        eco.failureReason = "old failure"
+
+        eco.cleanupOnFailure { scriptMock.sh("true") }
+
+        assertEquals("", eco.failureReason)
+    }
+
+    @Test
+    void describeFailureShouldNameAbortsInsteadOfTheirMessage() {
+        assertEquals("'upgrade' failed in step 'replace the blueprint'. Error: aborted or timed out",
+                MNBlueprintEcoSystem.describeFailure("upgrade", "replace the blueprint", "", new InterruptedException("x")))
+        assertEquals("'pipeline' failed. Error: boom",
+                MNBlueprintEcoSystem.describeFailure("pipeline", "", "", new RuntimeException("boom")))
+    }
+
+    @Test
+    void diagnosisScriptShouldBeValidShellAndReadNoSecretData() {
+        String content = new TestableEcoSystem(new ScriptMock()).workspaceDiagnosisScript()
+
+        Process process = ["bash", "-n", "-c", content].execute()
+        String errors = process.err.text
+        assertEquals(errors, 0, process.waitFor())
+        assertFalse(content.contains(".data"))
+    }
 }
