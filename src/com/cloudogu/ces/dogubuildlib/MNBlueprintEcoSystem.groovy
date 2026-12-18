@@ -32,6 +32,7 @@ import groovy.json.JsonSlurperClassic
  *   overriding versions or "absent" set for them in the blueprint.
  * - ConfigMaps can only be applied after ecosystem-core and the blueprint are installed.
  */
+//TODO: Build a new blueprint ecosystem on K3d (see K3d in ces-build-lib) instead of a Coder workspace on GKE
 class MNBlueprintEcoSystem extends MultiNodeEcoSystem {
 
     static final String CODER_URL = "https://coder.cloudogu.com"
