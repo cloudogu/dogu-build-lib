@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v5.1.1] - 2026-12-18
+### Fixed
+- `MultiNodeEcoSystem.destroy()` fails right away when `coder delete` fails, instead of after 300 seconds
+- `MultiNodeEcoSystem.destroy()` handles a workspace with another running build (409 "already active"), e.g. the autostop after one hour: it succeeds if the workspace is already being deleted, otherwise it waits for the build and retries the delete. Before, the stage failed and the workspace was left running
+
 ## [v5.1.0] - 2026-12-11
 ### Added
 - `provision()` takes `preemptible` (default `true`): `false` creates a VM that GCE can't preempt. A preempted VM stops for good, which breaks long runs such as upgrade tests
