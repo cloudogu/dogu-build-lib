@@ -11,8 +11,8 @@ class Cypress {
             enableScreenshots    : true,
             timeoutInMinutes     : 15,
             additionalDockerArgs : "",
-            // Must not contain --env/-e, --config/-c or --expose where the library sets them itself:
-            // Cypress keeps only the last of a repeated flag. Use the map options below instead.
+            // Should not contain --config/-c, and no --env/-e or --expose/-x where the library sets them itself:
+            // Cypress keeps only the last of a repeated flag, so the run logs a warning. Use the map options below instead.
             additionalCypressArgs: "",
             // Cucumber tag filter, e.g. "not @ignore". Passed as --env TAGS=... before Cypress 15.17,
             // as --expose tags=... from 15.17 on, depending on the version in cypressImage.
@@ -97,10 +97,12 @@ class Cypress {
                             cypressRunArgs <<= " --expose tags=" + singleQuoteWrap(tags)
                         }
                         String conflict = conflictingCypressArg(this.config.additionalCypressArgs.toString(), cypressEnv as boolean, exposeTags)
+                        // A warning for now: admin, backup and portainer pass --config in additionalCypressArgs, with JSON
+                        // arrays that additionalCypressConfig can't express yet. Failing here would break them.
                         if (conflict) {
-                            script.error("additionalCypressArgs must not contain ${conflict}, which the library sets itself and Cypress " +
-                                    "keeps only once. Use additionalCypressConfig, additionalCypressEnv or tags instead.")
-                            return
+                            script.echo("WARNING: additionalCypressArgs contains ${conflict}, which the library sets itself. Cypress " +
+                                    "keeps only the last one, so the library's ${conflict} is lost. Use additionalCypressConfig, " +
+                                    "additionalCypressEnv or tags instead. A future major release will fail here.")
                         }
                         cypressRunArgs <<= " " + this.config.additionalCypressArgs
                         script.sh "cd integrationTests/ && rm -rf node_modules && yarn install && yarn cypress run ${cypressRunArgs}"
@@ -135,7 +137,7 @@ class Cypress {
             if (libraryEnv && (arg == "--env" || arg == "-e" || arg.startsWith("--env="))) {
                 return "--env"
             }
-            if (libraryExpose && (arg == "--expose" || arg.startsWith("--expose="))) {
+            if (libraryExpose && (arg == "--expose" || arg == "-x" || arg.startsWith("--expose="))) {
                 return "--expose"
             }
         }

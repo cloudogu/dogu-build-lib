@@ -425,16 +425,35 @@ class CypressTest {
     }
 
     @Test
-    void testAdditionalArgsMustNotRepeatConfig() {
+    void testAdditionalArgsRepeatingConfigOnlyWarns() {
         def config = [additionalCypressArgs: "--config video=true"]
         Cypress cypress = new Cypress(mockedScript, config)
         when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
 
         cypress.runIntegrationTests(ecoSystem)
 
-        assert mockedScript.errorList.size() == 1
-        assert mockedScript.errorList[0].contains("--config")
-        assert mockedScript.shList.size() == 2
+        assert mockedScript.errorList.isEmpty()
+        assert mockedScript.echoList.any { it.startsWith("WARNING: additionalCypressArgs contains --config") }
+        assert mockedScript.shList[2].endsWith(" --config video=true")
+    }
+
+    // backup's call on develop (dogu-build-lib v4.2.0): the command line must stay as it was before the
+    // tags and additionalCypressConfig options.
+    @Test
+    void testExistingConfigInAdditionalArgsKeepsTheCommandLine() {
+        def config = [cypressImage         : "cypress/included:13.17.0",
+                      additionalCypressArgs: "--config '{\"specPattern\":[\"cypress/e2e/unhappy_path/*\"], \"excludeSpecPattern\":[]}'"]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.errorList.isEmpty()
+        String command = mockedScript.shList[2].toString().replaceFirst(/TEST-[0-9a-f-]+-/, "TEST-<id>-")
+        assert command == "cd integrationTests/ && rm -rf node_modules && yarn install && yarn cypress run -q --headless" +
+                " --config screenshotOnRunFailure=true,video=true" +
+                " --reporter junit --reporter-options mochaFile=cypress-reports/TEST-<id>-[hash].xml" +
+                " --config '{\"specPattern\":[\"cypress/e2e/unhappy_path/*\"], \"excludeSpecPattern\":[]}'"
     }
 
     @Test
@@ -446,31 +465,38 @@ class CypressTest {
         cypress.runIntegrationTests(ecoSystem)
 
         assert mockedScript.errorList.isEmpty()
+        assert mockedScript.echoList.isEmpty()
         assert mockedScript.shList[2].contains(" -e NEW_ENVIRONMENT_VARIABLE='TestContent'")
     }
 
     @Test
-    void testAdditionalArgsMustNotRepeatEnvWhenTheLibrarySetsIt() {
+    void testAdditionalArgsRepeatingEnvWarnsWhenTheLibrarySetsIt() {
         def config = [tags: "not @ignore", additionalCypressArgs: "-e OTHER=x"]
         Cypress cypress = new Cypress(mockedScript, config)
         when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
 
         cypress.runIntegrationTests(ecoSystem)
 
-        assert mockedScript.errorList.size() == 1
-        assert mockedScript.errorList[0].contains("--env")
+        assert mockedScript.errorList.isEmpty()
+        assert mockedScript.echoList.any { it.startsWith("WARNING: additionalCypressArgs contains --env") }
     }
 
     @Test
-    void testAdditionalArgsMustNotRepeatExposeWhenTheLibrarySetsIt() {
+    void testAdditionalArgsRepeatingExposeWarnsWhenTheLibrarySetsIt() {
         def config = [cypressImage: "cypress/included:16.0.1", tags: "not @ignore", additionalCypressArgs: "--expose a=b"]
         Cypress cypress = new Cypress(mockedScript, config)
         when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
 
         cypress.runIntegrationTests(ecoSystem)
 
-        assert mockedScript.errorList.size() == 1
-        assert mockedScript.errorList[0].contains("--expose")
+        assert mockedScript.errorList.isEmpty()
+        assert mockedScript.echoList.any { it.startsWith("WARNING: additionalCypressArgs contains --expose") }
+    }
+
+    @Test
+    void testConflictingCypressArgKnowsTheShortExposeFlag() {
+        assert Cypress.conflictingCypressArg('-x "tags=not @ignore"', false, true) == "--expose"
+        assert Cypress.conflictingCypressArg('-x "tags=not @ignore"', false, false) == null
     }
 
     @Test

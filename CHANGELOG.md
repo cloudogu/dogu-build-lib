@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Extra values extend the library's and never replace them: `additionalCypressEnv` can't override `TAGS` from `tags`, and `additionalCypressConfig` can't override `screenshotOnRunFailure`, `video` or the artifact folders
-- A run fails when `additionalCypressArgs` repeats a flag the library sets itself (`--config`/`-c`; `--env`/`-e` or `--expose` when the library sets them), because Cypress would keep only the last one. `-e` in `additionalCypressArgs` stays allowed when no `tags` and no `additionalCypressEnv` are set
+- A run logs a warning when `additionalCypressArgs` repeats a flag the library sets itself (`--config`/`-c`; `--env`/`-e` or `--expose`/`-x` when the library sets them), because Cypress keeps only the last one and the library's flag is lost. The command line stays unchanged. A future major release will fail the run instead
 
 ## [v5.1.0] - 2026-12-11
 ### Added

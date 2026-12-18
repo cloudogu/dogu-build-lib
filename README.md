@@ -167,9 +167,9 @@ timeoutInMinutes: 15,
 # Additional docker argument
 additionalDockerArgs: "",
 
-# Additional cypress argument. Must not contain --config/-c, and no --env/-e or --expose where the
-# library sets them itself (tags, additionalCypressEnv): Cypress keeps only the last of a repeated flag.
-# The run fails on such a conflict.
+# Additional cypress argument. Should not contain --config/-c, and no --env/-e or --expose/-x where the
+# library sets them itself (tags, additionalCypressEnv): Cypress keeps only the last of a repeated flag,
+# so the library's flag is lost. The run logs a warning on such a conflict.
 additionalCypressArgs: "",
 
 # Extra --env values to pass to cypress. TAGS from the tags option wins.
