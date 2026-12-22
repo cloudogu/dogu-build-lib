@@ -172,14 +172,18 @@ additionalDockerArgs: "",
 # so the library's flag is lost. The run logs a warning on such a conflict.
 additionalCypressArgs: "",
 
-# Extra --env values to pass to cypress. TAGS from the tags option wins.
+# Extra --env values to pass to cypress. tags/TAGS from the tags option win.
 additionalCypressEnv: [:]
 
-# Cucumber tag filter. Passed as --env TAGS=... before Cypress 15.17, as --expose tags=... from 15.17 on,
-# from the version in cypressImage. An image without a version (e.g. "latest") counts as older.
+# Cucumber tag filter for @badeball/cypress-cucumber-preprocessor. Passed as --expose tags=... from Cypress 15.17
+# on (read by preprocessor v27 and above), else as --env tags=...,TAGS=... (lowercase for preprocessor v25 and
+# above, uppercase for older ones). The Cypress version comes from the cypressImage tag, plain ("15.17.0") or
+# long ("cypress-15.17.0-node-..."). "latest" and digests count as older. Cypress 15.17 or above needs
+# preprocessor v27 or above, else the filter is ignored.
 tags: ""
 
-# Extra --config values. The library's own (screenshotOnRunFailure, video, the folders) win.
+# Extra --config values. The library's own (screenshotOnRunFailure, video) win. Values with characters the shell
+# would interpret are single-quoted. screenshotsFolder and videosFolder fail the run: use artifactPathPrefix.
 additionalCypressConfig: [:]
 
 # Subdirectory prefix for archived videos/screenshots

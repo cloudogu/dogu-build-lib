@@ -6,12 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 ### Added
-- `Cypress` option `tags`: the Cucumber tag filter, passed as `--env TAGS=...` before Cypress 15.17 and as `--expose tags=...` from 15.17 on, from the version in `cypressImage`. Pipelines no longer have to pick the flag themselves
-- `Cypress` option `additionalCypressConfig`: extra `--config` values, merged into the library's single `--config` flag
+- `Cypress` option `tags`: the Cucumber tag filter for `@badeball/cypress-cucumber-preprocessor`. Passed as `--expose tags=...` from Cypress 15.17 on (where preprocessor v27 and above reads it), else as `--env tags=...,TAGS=...` (lowercase for preprocessor v25 and above, uppercase for older ones). The Cypress version comes from the `cypressImage` tag, plain or long (`cypress-15.17.0-node-...`); `latest` and digests count as older. Pipelines no longer have to pick the flag themselves. A dogu on Cypress 15.17 or above needs preprocessor v27 or above
+- `Cypress` option `additionalCypressConfig`: extra `--config` values, merged into the library's single `--config` flag. Values with characters the shell would interpret are single-quoted. `screenshotsFolder` and `videosFolder` fail the run, because the library cleans and archives only its own folders (see `artifactPathPrefix`)
 
 ### Changed
-- Extra values extend the library's and never replace them: `additionalCypressEnv` can't override `TAGS` from `tags`, and `additionalCypressConfig` can't override `screenshotOnRunFailure`, `video` or the artifact folders
-- A run logs a warning when `additionalCypressArgs` repeats a flag the library sets itself (`--config`/`-c`; `--env`/`-e` or `--expose`/`-x` when the library sets them), because Cypress keeps only the last one and the library's flag is lost. The command line stays unchanged. A future major release will fail the run instead
+- Extra values extend the library's and never replace them: `additionalCypressEnv` can't override `TAGS` from `tags`, and `additionalCypressConfig` can't override `screenshotOnRunFailure` or `video`
+- A run logs a warning when `additionalCypressArgs` repeats a flag the library sets itself (`--config`/`-c`; `--env`/`-e` or `--expose`/`-x` when the library sets them), because Cypress keeps only the last one and the library's flag is lost. The command line stays unchanged. The check runs before the image pull. A future major release will fail the run instead
 
 ## [v5.1.0] - 2026-12-11
 ### Added

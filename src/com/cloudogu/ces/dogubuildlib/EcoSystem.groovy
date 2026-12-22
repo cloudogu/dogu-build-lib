@@ -349,6 +349,11 @@ class EcoSystem {
      * <li>timeoutInMinutes - Determines the complete timeout in minutes for the tests. Default: 15.</li>
      * <li>additionalDockerArgs - A list containing arguments that are given to docker.</li>
      * <li>additionalCypressArgs - A list containing argument that are given to cypress.</li>
+     * <li>additionalCypressEnv - A map of extra --env values.</li>
+     * <li>additionalCypressConfig - A map of extra --config values.</li>
+     * <li>tags - The Cucumber tag filter, e.g. "not @ignore".</li>
+     * <li>artifactPathPrefix - A subdirectory for videos and screenshots.</li>
+     * See Cypress.defaultIntegrationTestsConfig for details.
      */
     void runCypressIntegrationTests(config = [:]) {
         Cypress cypress = new Cypress(this.script, config)

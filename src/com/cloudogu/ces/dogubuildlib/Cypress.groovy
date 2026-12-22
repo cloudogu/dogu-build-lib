@@ -14,12 +14,16 @@ class Cypress {
             // Should not contain --config/-c, and no --env/-e or --expose/-x where the library sets them itself:
             // Cypress keeps only the last of a repeated flag, so the run logs a warning. Use the map options below instead.
             additionalCypressArgs: "",
-            // Cucumber tag filter, e.g. "not @ignore". Passed as --env TAGS=... before Cypress 15.17,
-            // as --expose tags=... from 15.17 on, depending on the version in cypressImage.
+            // Cucumber tag filter for @badeball/cypress-cucumber-preprocessor, e.g. "not @ignore". From preprocessor
+            // v27 on, Cypress 15.17 and above read it from --expose, older ones from --env. So the library passes
+            // --expose tags=... from Cypress 15.17 on (by the version in cypressImage), else --env tags=...,TAGS=...:
+            // preprocessor v25 and above read only lowercase, older versions and the old cypress-cucumber-preprocessor
+            // uppercase. A dogu on Cypress 15.17 or above with a preprocessor below v27 gets no tag filter.
             tags                 : "",
-            // Extra --config values. The library's own (screenshotOnRunFailure, video, the folders) win.
+            // Extra --config values. The library's own (screenshotOnRunFailure, video) win. screenshotsFolder and
+            // videosFolder fail the run: the library cleans and archives only its own folders, see artifactPathPrefix.
             additionalCypressConfig: [:],
-            // Extra --env values to pass to cypress (e.g. [TAGS: "not @ignore"].
+            // Extra --env values to pass to cypress (e.g. [BASE_PATH: "/nexus"]); tags from the tags option win.
             // Use this rather than embedding another --env flag in additionalCypressArgs.
             // Cypress's CLI does not merge repeated --env flags, only the last one wins!
             additionalCypressEnv : [:],
@@ -45,6 +49,36 @@ class Cypress {
      * Runs all the integration tests with cypress.
      */
     void runIntegrationTests(EcoSystem ecoSystem) {
+        // Checked before the timeout, so a config mistake fails before the image pull.
+        Map additionalConfig = this.config.additionalCypressConfig ?: [:]
+        List<String> folderKeys = []
+        for (String key : ["screenshotsFolder", "videosFolder"]) {
+            if (additionalConfig.containsKey(key)) {
+                folderKeys << key
+            }
+        }
+        if (folderKeys) {
+            script.error("additionalCypressConfig must not set ${folderKeys.join(', ')}: the library cleans and archives " +
+                    "only its own folders. Use artifactPathPrefix instead.")
+            return
+        }
+        String tags = this.config.tags ?: ""
+        boolean exposeTags = tags && supportsExpose(this.config.cypressImage.toString())
+        Map cypressEnv = [:]
+        cypressEnv << (this.config.additionalCypressEnv ?: [:])
+        if (tags && !exposeTags) {
+            cypressEnv.tags = tags
+            cypressEnv.TAGS = tags
+        }
+        String conflict = conflictingCypressArg(this.config.additionalCypressArgs.toString(), cypressEnv as boolean, exposeTags)
+        // A warning for now: admin, backup and portainer pass --config in additionalCypressArgs, with JSON
+        // arrays that additionalCypressConfig can't express yet. Failing here would break them.
+        if (conflict) {
+            script.echo("WARNING: additionalCypressArgs contains ${conflict}, which the library sets itself. Cypress " +
+                    "keeps only the last one, so the library's ${conflict} is lost. Use additionalCypressConfig, " +
+                    "additionalCypressEnv or tags instead. A future major release will fail here.")
+        }
+
         script.timeout(time: this.config.timeoutInMinutes, unit: "MINUTES") {
             // Yarn requires a user to download their dependencies and cacheable content.
             String passwdPath = writePasswd()
@@ -67,7 +101,7 @@ class Cypress {
                         // screenshotsFolder/videosFolder can be added below.
                         // Extra values first, so the library's own overwrite them.
                         Map cypressConfig = [:]
-                        cypressConfig << (this.config.additionalCypressConfig ?: [:])
+                        cypressConfig << additionalConfig
                         cypressConfig << [
                                 screenshotOnRunFailure: this.config.enableScreenshots,
                                 video                 : this.config.enableVideo,
@@ -79,30 +113,15 @@ class Cypress {
                         // Iterate keySet() rather than the Map itself - Jenkins' CPS-transformed
                         // Map.collect always routes through callClosureForMapEntry (regardless of
                         // closure arity), which the sandbox rejects.
-                        cypressRunArgs <<= " --config " + cypressConfig.keySet().collect { key -> "${key}=${cypressConfig[key]}" }.join(",")
+                        cypressRunArgs <<= " --config " + cypressConfig.keySet().collect { key -> "${key}=" + shellQuoteIfNeeded(cypressConfig[key].toString()) }.join(",")
                         cypressRunArgs <<= " --reporter junit"
                         cypressRunArgs <<= " --reporter-options mochaFile=cypress-reports/TEST-${runID}-[hash].xml"
-                        String tags = this.config.tags ?: ""
-                        boolean exposeTags = tags && supportsExpose(this.config.cypressImage.toString())
-                        Map cypressEnv = [:]
-                        cypressEnv << (this.config.additionalCypressEnv ?: [:])
-                        if (tags && !exposeTags) {
-                            cypressEnv.TAGS = tags
-                        }
                         if (cypressEnv) {
                             // Single-quote each value to survive shell word-splitting (e.g. "not @ignore").
                             cypressRunArgs <<= " --env " + cypressEnv.keySet().collect { key -> "${key}=" + singleQuoteWrap(cypressEnv[key].toString()) }.join(",")
                         }
                         if (exposeTags) {
                             cypressRunArgs <<= " --expose tags=" + singleQuoteWrap(tags)
-                        }
-                        String conflict = conflictingCypressArg(this.config.additionalCypressArgs.toString(), cypressEnv as boolean, exposeTags)
-                        // A warning for now: admin, backup and portainer pass --config in additionalCypressArgs, with JSON
-                        // arrays that additionalCypressConfig can't express yet. Failing here would break them.
-                        if (conflict) {
-                            script.echo("WARNING: additionalCypressArgs contains ${conflict}, which the library sets itself. Cypress " +
-                                    "keeps only the last one, so the library's ${conflict} is lost. Use additionalCypressConfig, " +
-                                    "additionalCypressEnv or tags instead. A future major release will fail here.")
                         }
                         cypressRunArgs <<= " " + this.config.additionalCypressArgs
                         script.sh "cd integrationTests/ && rm -rf node_modules && yarn install && yarn cypress run ${cypressRunArgs}"
@@ -111,12 +130,16 @@ class Cypress {
     }
 
     /**
-     * From Cypress 15.17 on, values that the spec code reads (like the tag filter) come from --expose
-     * instead of --env. Unknown versions (e.g. "latest", a digest) count as older.
+     * Whether @badeball/cypress-cucumber-preprocessor v27 and above reads the tag filter from --expose: from Cypress
+     * 15.17 on. Reads the version from the image tag, plain ("15.17.0") or long ("cypress-15.17.0-node-..."). A tag
+     * without a version ("latest") or a digest counts as older.
      */
     @NonCPS
     static boolean supportsExpose(String cypressImage) {
-        def version = (cypressImage =~ /:(\d+)\.(\d+)(?:\.\d+)?$/)
+        if (cypressImage.contains("@")) {
+            return false
+        }
+        def version = (cypressImage =~ /:(?:cypress-)?(\d+)\.(\d+)(?:\.\d+)?(?:-[^:\/]*)?$/)
         if (!version.find()) {
             return false
         }
@@ -130,7 +153,7 @@ class Cypress {
      */
     @NonCPS
     static String conflictingCypressArg(String additionalCypressArgs, boolean libraryEnv, boolean libraryExpose) {
-        for (String arg : (additionalCypressArgs ?: "").tokenize(" ")) {
+        for (String arg : (additionalCypressArgs ?: "").tokenize()) {
             if (arg == "--config" || arg == "-c" || arg.startsWith("--config=")) {
                 return "--config"
             }
@@ -142,6 +165,15 @@ class Cypress {
             }
         }
         return null
+    }
+
+    /**
+     * Single-quotes a --config value only when the shell would split or interpret it, so plain values like booleans
+     * and paths keep the command line they had before.
+     */
+    @NonCPS
+    static String shellQuoteIfNeeded(String value) {
+        return value ==~ /[A-Za-z0-9_.\/:@%+=-]+/ ? value : singleQuoteWrap(value)
     }
 
     private static String singleQuoteWrap(String value) {

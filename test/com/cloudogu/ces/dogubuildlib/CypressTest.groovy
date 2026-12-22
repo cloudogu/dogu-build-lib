@@ -386,7 +386,8 @@ class CypressTest {
 
         cypress.runIntegrationTests(ecoSystem)
 
-        assert mockedScript.shList[2].contains(" --env TAGS='not @ignore'")
+        // Lowercase for preprocessor v25 and above, uppercase for older ones.
+        assert mockedScript.shList[2].contains(" --env tags='not @ignore',TAGS='not @ignore' ")
         assert !mockedScript.shList[2].contains("--expose")
     }
 
@@ -410,7 +411,7 @@ class CypressTest {
 
         cypress.runIntegrationTests(ecoSystem)
 
-        assert mockedScript.shList[2].contains(" --env TAGS='not @ignore',OTHER='x'")
+        assert mockedScript.shList[2].contains(" --env TAGS='not @ignore',OTHER='x',tags='not @ignore' ")
     }
 
     @Test
@@ -494,9 +495,39 @@ class CypressTest {
     }
 
     @Test
-    void testConflictingCypressArgKnowsTheShortExposeFlag() {
+    void testConflictingCypressArgKnowsAllFlagForms() {
+        assert Cypress.conflictingCypressArg("-c video=true", false, false) == "--config"
+        assert Cypress.conflictingCypressArg("--config=video=true", false, false) == "--config"
+        assert Cypress.conflictingCypressArg("--env=A=b", true, false) == "--env"
+        assert Cypress.conflictingCypressArg("--env=A=b", false, false) == null
         assert Cypress.conflictingCypressArg('-x "tags=not @ignore"', false, true) == "--expose"
         assert Cypress.conflictingCypressArg('-x "tags=not @ignore"', false, false) == null
+        assert Cypress.conflictingCypressArg("--browser chrome\t-c\nvideo=true", false, false) == "--config"
+    }
+
+    @Test
+    void testAdditionalConfigQuotesValuesTheShellWouldSplit() {
+        def config = [additionalCypressConfig: [userAgent: "Mozilla/5.0 (X11; Linux)", defaultCommandTimeout: 10000]]
+        Cypress cypress = new Cypress(mockedScript, config)
+        when(ecoSystem.getExternalIP()).thenReturn("192.168.56.2")
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.shList[2].contains(" --config userAgent='Mozilla/5.0 (X11; Linux)',defaultCommandTimeout=10000,screenshotOnRunFailure=true,video=true ")
+    }
+
+    @Test
+    void testAdditionalConfigMustNotSetTheArtifactFolders() {
+        def config = [additionalCypressConfig: [videosFolder: "out/videos"]]
+        Cypress cypress = new Cypress(mockedScript, config)
+
+        cypress.runIntegrationTests(ecoSystem)
+
+        assert mockedScript.errorList.size() == 1
+        assert mockedScript.errorList[0].contains("videosFolder")
+        // Fails before the timeout, so no image is pulled.
+        assert mockedScript.timeoutInfo.isEmpty()
+        assert mockedScript.shList.isEmpty()
     }
 
     @Test
@@ -505,6 +536,10 @@ class CypressTest {
         assert !Cypress.supportsExpose("cypress/included:15.16.9")
         assert Cypress.supportsExpose("cypress/included:15.17.0")
         assert Cypress.supportsExpose("cypress/included:16.0.0")
+        assert Cypress.supportsExpose("cypress/included:cypress-15.17.0-node-22.18.0-chrome-139.0.7258.154-1-ff-142.0.1-edge-139.0.3405.125-1")
+        assert !Cypress.supportsExpose("cypress/included:cypress-13.17.0-node-22.11.0-chrome-131.0.6778.85-1-ff-133.0-edge-131.0.2903.70-1")
+        assert !Cypress.supportsExpose("cypress/included:16.0.0@sha256:0123abcd")
+        assert Cypress.supportsExpose("registry.example.com:5000/cypress/included:16.2.0")
         assert !Cypress.supportsExpose("cypress/included:latest")
         assert !Cypress.supportsExpose("cypress/included")
     }
