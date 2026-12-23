@@ -390,7 +390,9 @@ EOF
         def newUrl = "https://$ip"
 
         def ldapSecretYaml = script.sh(returnStdout: true, script: "coder ssh $coder_workspace \"kubectl get secret ldap-config -n ${currentConfig.namespace} -o jsonpath='{.data.config\\.yaml}' | base64 --decode\"")
-        def adminPW = script.readYaml(text: ldapSecretYaml).admin_password as String
+        // yaml.v3 leaves a value unquoted if Go can't parse it as a timestamp (e.g. 1234-56-78), but readYaml's
+        // YAML 1.1 resolver still makes it a Date. !!str keeps it a string and still unquotes quoted values.
+        def adminPW = script.readYaml(text: ldapSecretYaml.replaceFirst(/(?m)^admin_password:/, 'admin_password: !!str')).admin_password as String
         def adminUN = script.sh(returnStdout: true, script: "coder ssh $coder_workspace \"kubectl get configmap ldap-config -n ${currentConfig.namespace} -o jsonpath='{.data.config\\.yaml}' | grep '^admin_username:' | cut -d':' -f2 | xargs\"").trim().replaceAll(/^'+|'+$/, "")
         script.withEnv([
                 "NEW_URL=${newUrl}",

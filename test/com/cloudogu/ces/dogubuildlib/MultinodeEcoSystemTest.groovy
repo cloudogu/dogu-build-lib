@@ -557,6 +557,11 @@ class MultiNodeEcoSystemTest {
         assertAdminPasswordReachesCypressConfig('a"b', 'a"b')
     }
 
+    @Test
+    void runCypressIntegrationTestsShouldKeepPasswordThatLooksLikeDate() {
+        assertAdminPasswordReachesCypressConfig('1234-56-78', '1234-56-78')
+    }
+
     static class StopBeforeCypressRun extends RuntimeException {}
 
     private void assertAdminPasswordReachesCypressConfig(String yamlValue, String password) {
