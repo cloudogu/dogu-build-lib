@@ -389,7 +389,10 @@ EOF
         def ip = getExternalIP()
         def newUrl = "https://$ip"
 
-        def adminPW = script.sh(returnStdout: true, script: "coder ssh $coder_workspace \"kubectl get secret ldap-config -n ${currentConfig.namespace} -o jsonpath='{.data.config\\.yaml}' | base64 --decode | sed 's/^admin_password:[[:space:]]*//'\"").trim().replaceAll(/^'+|'+$/, "")
+        def ldapSecretYaml = script.sh(returnStdout: true, script: "coder ssh $coder_workspace \"kubectl get secret ldap-config -n ${currentConfig.namespace} -o jsonpath='{.data.config\\.yaml}' | base64 --decode\"")
+        // yaml.v3 leaves a value unquoted if Go can't parse it as a timestamp (e.g. 1234-56-78), but readYaml's
+        // YAML 1.1 resolver still makes it a Date. !!str keeps it a string and still unquotes quoted values.
+        def adminPW = script.readYaml(text: ldapSecretYaml.replaceFirst(/(?m)^admin_password:/, 'admin_password: !!str')).admin_password as String
         def adminUN = script.sh(returnStdout: true, script: "coder ssh $coder_workspace \"kubectl get configmap ldap-config -n ${currentConfig.namespace} -o jsonpath='{.data.config\\.yaml}' | grep '^admin_username:' | cut -d':' -f2 | xargs\"").trim().replaceAll(/^'+|'+$/, "")
         script.withEnv([
                 "NEW_URL=${newUrl}",
@@ -404,7 +407,9 @@ EOF
               sed -i "s|\\"AdminUsername\\": .*|\\"AdminUsername\\": \\"${ADMIN_UN}\\",|" ./integrationTests/cypress.config.*
               sed -i "s|\\"AdminGroup\\": .*|\\"AdminGroup\\": \\"cesAdmin\\",|" ./integrationTests/cypress.config.*
 
-              pw_escaped=$(printf '%s' "$ADMIN_PW" | sed -e 's/[\\\\&|]/\\\\&/g' -e 's/"/\\\\\\"/g')
+              # Escape for the TypeScript string first, then that result for the sed replacement.
+              pw_ts=$(printf '%s' "$ADMIN_PW" | sed 's/[\\\\"]/\\\\&/g')
+              pw_escaped=$(printf '%s' "$pw_ts" | sed 's/[\\\\&|]/\\\\&/g')
               sed -i "s|\\"AdminPassword\\": .*|\\"AdminPassword\\": \\"${pw_escaped}\\",|" ./integrationTests/cypress.config.*
             '''
         }
